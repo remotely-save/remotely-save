@@ -18,6 +18,10 @@ export interface PushBackDangerEntry {
   reason: "no_prev_sync_record" | "prev_sync_record_does_not_match";
 }
 
+export interface RemoteDeletionDangerEntry {
+  key: string;
+}
+
 export interface SafetyNetInput {
   prevSyncRecords: Entity[];
   localEntities: Entity[];
@@ -65,6 +69,24 @@ export const isEntityUnchangedComparedToPrevSync = (
   return mtimeMatches && sizeMatches;
 };
 
+/**
+ * For a remote entity the server-side mtime is the one that matters, so this
+ * variant compares against `mtimeSvr` as well as `mtimeCli`.
+ */
+export const isRemoteEntityUnchangedComparedToPrevSync = (
+  entity: Entity,
+  prevSync: Entity | undefined
+): boolean => {
+  if (prevSync === undefined) {
+    return false;
+  }
+  const mtimeMatches =
+    prevSync.mtimeSvr === entity.mtimeSvr ||
+    prevSync.mtimeSvr === entity.mtimeCli;
+  const sizeMatches = prevSync.sizeEnc === entity.sizeEnc;
+  return mtimeMatches && sizeMatches;
+};
+
 export const findPushBackDangerKeys = (
   input: SafetyNetInput
 ): PushBackDangerEntry[] => {
@@ -96,6 +118,49 @@ export const findPushBackDangerKeys = (
   }
 
   return result;
+};
+
+export const findRemoteDeletionDangerKeys = (
+  input: SafetyNetInput
+): RemoteDeletionDangerEntry[] => {
+  const localKeys = new Set(
+    input.localEntities
+      .map((entity) => entity.key)
+      .filter(
+        (key): key is string =>
+          key !== undefined && key !== "" && !key.endsWith("/")
+      )
+  );
+  const prevSyncIndex = buildPrevSyncIndex(input.prevSyncRecords);
+  const result: RemoteDeletionDangerEntry[] = [];
+
+  for (const remote of input.remoteEntities) {
+    const key = remote.key;
+    if (key === undefined || key === "" || key.endsWith("/")) {
+      continue;
+    }
+    if (localKeys.has(key)) {
+      continue;
+    }
+    const prevSync = prevSyncIndex.get(key);
+    if (
+      prevSync !== undefined &&
+      isRemoteEntityUnchangedComparedToPrevSync(remote, prevSync)
+    ) {
+      result.push({ key });
+    }
+  }
+
+  return result;
+};
+
+export const shouldCheckRemoteDeletion = (
+  syncDirection: SyncDirectionType
+): boolean => {
+  return (
+    syncDirection === "bidirectional" ||
+    syncDirection === "incremental_push_and_delete_only"
+  );
 };
 
 export const isAutoTrigger = (

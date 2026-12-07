@@ -118,8 +118,10 @@ import {
   computeDangerSummaryHash,
   countRegularFiles,
   findPushBackDangerKeys,
+  findRemoteDeletionDangerKeys,
   shouldBlockBecauseDanger,
   shouldCheckPushBack,
+  shouldCheckRemoteDeletion,
   shouldRunSafetyCheck,
   shouldSkipAutoSyncDueToPause,
 } from "./syncSafety";
@@ -594,14 +596,30 @@ export default class RemotelySavePlugin extends Plugin {
 
       const shouldCheckPush =
         shouldCheckPushBack(this.settings.syncDirection ?? "bidirectional");
-      const dangerKeys =
-        !shouldCheckPush || countRegularFiles(remoteEntities) === 0
+      const shouldCheckRemoteDelete =
+        shouldCheckRemoteDeletion(
+          this.settings.syncDirection ?? "bidirectional"
+        );
+      const remoteEmpty = countRegularFiles(remoteEntities) === 0;
+      const pushBackKeys =
+        !shouldCheckPush || remoteEmpty
           ? []
           : findPushBackDangerKeys({
               prevSyncRecords: safetyPrevSyncRecords,
               localEntities,
               remoteEntities,
             }).map((entry) => entry.key);
+      const remoteDeletionKeys =
+        !shouldCheckRemoteDelete || remoteEmpty
+          ? []
+          : findRemoteDeletionDangerKeys({
+              prevSyncRecords: safetyPrevSyncRecords,
+              localEntities,
+              remoteEntities,
+            }).map((entry) => entry.key);
+      const dangerKeys = Array.from(
+        new Set([...pushBackKeys, ...remoteDeletionKeys])
+      );
 
       const allFileKeys = new Set<string>();
       for (const entity of [...localEntities, ...remoteEntities]) {
@@ -620,7 +638,7 @@ export default class RemotelySavePlugin extends Plugin {
 
         if (!alreadySeen) {
           const message =
-            "This device has files that exist locally but not on the server, and no matching previous sync record for them. Continuing could re-upload files that were deleted or moved on the server.";
+            "This device has files with no matching previous sync record. Continuing could re-upload files that were deleted or moved on the server, or delete server files that this device no longer has.";
           if (triggerSource === "manual" || triggerSource === "dry") {
             const modal = new SyncSafetyModal(this.app, message, dangerKeys);
             const choice = await modal.prompt();

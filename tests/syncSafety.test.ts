@@ -6,9 +6,12 @@ import {
   computeDangerSummaryHash,
   countRegularFiles,
   findPushBackDangerKeys,
+  findRemoteDeletionDangerKeys,
   isEntityUnchangedComparedToPrevSync,
+  isRemoteEntityUnchangedComparedToPrevSync,
   shouldBlockBecauseDanger,
   shouldCheckPushBack,
+  shouldCheckRemoteDeletion,
   shouldRunSafetyCheck,
   shouldSkipAutoSyncDueToPause,
 } from "../src/syncSafety";
@@ -93,6 +96,56 @@ describe("findPushBackDangerKeys", () => {
       remoteEntities: [entity("both.md", mtime, size)],
     });
     assert.deepEqual(result, []);
+  });
+});
+
+describe("findRemoteDeletionDangerKeys", () => {
+  const mtime = 100;
+  const size = 10;
+
+  it("should flag a remote-only file whose previous record still matches", () => {
+    const result = findRemoteDeletionDangerKeys({
+      prevSyncRecords: [entity("gone.md", mtime, size)],
+      localEntities: [],
+      remoteEntities: [entity("gone.md", mtime, size)],
+    });
+    assert.deepEqual(result, [{ key: "gone.md" }]);
+  });
+
+  it("should not flag a remote-only file without a previous record", () => {
+    const result = findRemoteDeletionDangerKeys({
+      prevSyncRecords: [],
+      localEntities: [],
+      remoteEntities: [entity("new.md", mtime, size)],
+    });
+    assert.deepEqual(result, []);
+  });
+
+  it("should not flag a remote-only file whose previous record no longer matches", () => {
+    const result = findRemoteDeletionDangerKeys({
+      prevSyncRecords: [entity("changed.md", mtime, size)],
+      localEntities: [],
+      remoteEntities: [entity("changed.md", mtime + 1, size)],
+    });
+    assert.deepEqual(result, []);
+  });
+});
+
+describe("isRemoteEntityUnchangedComparedToPrevSync", () => {
+  it("should compare against the server-side mtime", () => {
+    const prevSync = entity("a.md", 100, 10);
+    const remote = { ...entity("a.md", 100, 10), mtimeCli: 999 };
+    assert.ok(isRemoteEntityUnchangedComparedToPrevSync(remote, prevSync));
+  });
+});
+
+describe("shouldCheckRemoteDeletion", () => {
+  it("should check only when the direction can delete remote files", () => {
+    assert.ok(shouldCheckRemoteDeletion("bidirectional"));
+    assert.ok(shouldCheckRemoteDeletion("incremental_push_and_delete_only"));
+    assert.ok(!shouldCheckRemoteDeletion("incremental_push_only"));
+    assert.ok(!shouldCheckRemoteDeletion("incremental_pull_only"));
+    assert.ok(!shouldCheckRemoteDeletion("incremental_pull_and_delete_only"));
   });
 });
 
