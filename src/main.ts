@@ -64,6 +64,7 @@ import {
 } from "../pro/src/fsYandexDisk";
 import { syncer } from "../pro/src/sync";
 import type {
+  Entity,
   RemotelySavePluginSettings,
   SyncTriggerSourceType,
 } from "./baseTypes";
@@ -100,6 +101,7 @@ import {
   type InternalDBs,
   clearAllLoggerOutputRecords,
   clearExpiredSyncPlanRecords,
+  getAllPrevSyncRecordsByVaultAndProfile,
   getLastFailedSyncTimeByVault,
   getLastSuccessSyncTimeByVault,
   prepareDBs,
@@ -111,6 +113,17 @@ import { changeMobileStatusBar } from "./misc";
 import { DEFAULT_PROFILER_CONFIG, Profiler } from "./profiler";
 import { RemotelySaveSettingTab } from "./settings";
 import { SyncAlgoV3Modal } from "./syncAlgoV3Notice";
+import {
+  QUARANTINE_DIR,
+  computeDangerSummaryHash,
+  countRegularFiles,
+  findPushBackDangerKeys,
+  shouldBlockBecauseDanger,
+  shouldCheckPushBack,
+  shouldRunSafetyCheck,
+  shouldSkipAutoSyncDueToPause,
+} from "./syncSafety";
+import { SyncSafetyModal } from "./syncSafetyModal";
 
 const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: DEFAULT_S3_CONFIG,
@@ -154,6 +167,7 @@ const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   encryptionMethod: "unknown",
   profiler: DEFAULT_PROFILER_CONFIG,
   pro: DEFAULT_PRO_CONFIG,
+  syncSafety: {},
 };
 
 interface OAuth2Info {
@@ -232,6 +246,25 @@ export default class RemotelySavePlugin extends Plugin {
   appContainerObserver?: MutationObserver;
 
   async syncRun(triggerSource: SyncTriggerSourceType = "manual") {
+    if (
+      shouldSkipAutoSyncDueToPause(
+        triggerSource,
+        this.settings.syncSafety?.pausedForManualReview
+      )
+    ) {
+      return;
+    }
+    if (
+      (triggerSource === "manual" || triggerSource === "dry") &&
+      this.settings.syncSafety?.pausedForManualReview === true
+    ) {
+      this.settings.syncSafety = {
+        ...this.settings.syncSafety,
+        pausedForManualReview: false,
+      };
+      await this.saveSettings();
+    }
+
     let profiler: Profiler | undefined = undefined;
     if (this.settings.profiler?.enable ?? false) {
       profiler = new Profiler(
@@ -485,6 +518,144 @@ export default class RemotelySavePlugin extends Plugin {
 
     const configSaver = async () => await this.saveSettings();
 
+    const quarantineDangerFiles = async (dangerKeys: string[]) => {
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const parentFolders = new Set<string>();
+      for (const key of dangerKeys) {
+        const parts = key.split("/");
+        const dirParts = parts.slice(0, -1);
+        let parent = `${QUARANTINE_DIR}/${timestamp}`;
+        if (dirParts.length > 0) {
+          parent += `/${dirParts.join("/")}`;
+        }
+        parentFolders.add(parent.endsWith("/") ? parent : `${parent}/`);
+      }
+      for (const folder of Array.from(parentFolders).sort(
+        (a, b) => a.length - b.length
+      )) {
+        await fsLocal.mkdir(folder);
+      }
+      for (const key of dangerKeys) {
+        const parts = key.split("/");
+        const fileName = parts[parts.length - 1];
+        const dirParts = parts.slice(0, -1);
+        const destDir =
+          dirParts.length > 0
+            ? `${QUARANTINE_DIR}/${timestamp}/${dirParts.join("/")}/`
+            : `${QUARANTINE_DIR}/${timestamp}/`;
+        await fsLocal.rename(key, `${destDir}${fileName}`);
+      }
+      if (!(this.settings.ignorePaths ?? []).includes(`^${QUARANTINE_DIR}/`)) {
+        this.settings.ignorePaths = [
+          ...(this.settings.ignorePaths ?? []),
+          `^${QUARANTINE_DIR}/`,
+        ];
+        await this.saveSettings();
+      }
+    };
+
+    // Pre-sync safety check. The sync engine only counts modifications and
+    // deletions in its protection percentage, so a device whose previous-sync
+    // records are missing would otherwise silently re-upload files that were
+    // already removed on the remote side. Look at the danger set first and ask
+    // the user before handing control to the sync engine.
+    const safetyPrevSyncRecords = await getAllPrevSyncRecordsByVaultAndProfile(
+      this.db,
+      this.vaultRandomID,
+      profileID
+    );
+    const safetyLastSuccessSyncMillis = await getLastSuccessSyncTimeByVault(
+      this.db,
+      this.vaultRandomID
+    );
+    const safetyLastFailedSyncMillis = await getLastFailedSyncTimeByVault(
+      this.db,
+      this.vaultRandomID
+    );
+    const runSafetyCheck = shouldRunSafetyCheck({
+      prevSyncCount: safetyPrevSyncRecords.length,
+      baselinePrevSyncCount: this.settings.syncSafety?.baselinePrevSyncCount,
+      lastSuccessSyncMillis: safetyLastSuccessSyncMillis ?? undefined,
+      lastFailedSyncMillis: safetyLastFailedSyncMillis ?? undefined,
+      nowMillis: Date.now(),
+    });
+
+    if (runSafetyCheck) {
+      let localEntities: Entity[] = [];
+      let remoteEntities: Entity[] = [];
+      try {
+        localEntities = await fsLocal.walk();
+        remoteEntities = await fsEncrypt.walk();
+      } catch (e) {
+        console.error(e);
+        await errNotifyFunc(triggerSource, e as Error);
+        return;
+      }
+
+      const shouldCheckPush =
+        shouldCheckPushBack(this.settings.syncDirection ?? "bidirectional");
+      const dangerKeys =
+        !shouldCheckPush || countRegularFiles(remoteEntities) === 0
+          ? []
+          : findPushBackDangerKeys({
+              prevSyncRecords: safetyPrevSyncRecords,
+              localEntities,
+              remoteEntities,
+            }).map((entry) => entry.key);
+
+      const allFileKeys = new Set<string>();
+      for (const entity of [...localEntities, ...remoteEntities]) {
+        const key = entity.key;
+        if (key !== undefined && key !== "" && !key.endsWith("/")) {
+          allFileKeys.add(key);
+        }
+      }
+
+      if (shouldBlockBecauseDanger(dangerKeys.length, allFileKeys.size)) {
+        const dangerHash = computeDangerSummaryHash(dangerKeys);
+        const lastDanger = this.settings.syncSafety;
+        const alreadySeen =
+          lastDanger?.lastDangerHash === dangerHash &&
+          lastDanger.lastDangerCount === dangerKeys.length;
+
+        if (!alreadySeen) {
+          const message =
+            "This device has files that exist locally but not on the server, and no matching previous sync record for them. Continuing could re-upload files that were deleted or moved on the server.";
+          if (triggerSource === "manual" || triggerSource === "dry") {
+            const modal = new SyncSafetyModal(this.app, message, dangerKeys);
+            const choice = await modal.prompt();
+            if (choice === "cancel") {
+              new Notice(
+                "Sync cancelled by the safety check. No files were changed.",
+                10000
+              );
+              return;
+            }
+            if (choice === "quarantine") {
+              await quarantineDangerFiles(dangerKeys);
+            }
+            this.settings.syncSafety = {
+              ...this.settings.syncSafety,
+              lastDangerHash: dangerHash,
+              lastDangerCount: dangerKeys.length,
+            };
+            await this.saveSettings();
+          } else {
+            new Notice(
+              "Sync paused for safety: previous sync records are missing on this device. Please run a manual sync to review.",
+              10000
+            );
+            this.settings.syncSafety = {
+              ...this.settings.syncSafety,
+              pausedForManualReview: true,
+            };
+            await this.saveSettings();
+            return;
+          }
+        }
+      }
+    }
+
     await syncer(
       fsLocal,
       fsRemote,
@@ -509,6 +680,25 @@ export default class RemotelySavePlugin extends Plugin {
 
     fsEncrypt.closeResources();
     (profiler as Profiler | undefined)?.clear();
+
+    // Refresh the baseline used by the next pre-sync safety check. Only write
+    // data.json when the value actually changes so a sync that changes nothing
+    // does not keep touching the config file.
+    const refreshedPrevSyncRecords = await getAllPrevSyncRecordsByVaultAndProfile(
+      this.db,
+      this.vaultRandomID,
+      profileID
+    );
+    if (
+      this.settings.syncSafety?.baselinePrevSyncCount !==
+      refreshedPrevSyncRecords.length
+    ) {
+      this.settings.syncSafety = {
+        ...this.settings.syncSafety,
+        baselinePrevSyncCount: refreshedPrevSyncRecords.length,
+      };
+      await this.saveSettings();
+    }
 
     this.syncEvent?.trigger("SYNC_DONE");
   }
