@@ -145,6 +145,12 @@ export interface ProfilerConfig {
   recordSize?: boolean;
 }
 
+export interface SyncSafetyConfig {
+  baselinePrevSyncCount?: number;
+  lastDangerCount?: number;
+  lastDangerHash?: string;
+}
+
 export interface RemotelySavePluginSettings {
   s3: S3Config;
   webdav: WebdavConfig;
@@ -191,6 +197,8 @@ export interface RemotelySavePluginSettings {
   profiler?: ProfilerConfig;
 
   pro?: ProConfig;
+
+  syncSafety?: SyncSafetyConfig;
 
   /**
    * @deprecated
