@@ -180,6 +180,53 @@ const migrateDBs = async (
   throw Error(`not supported internal db changes from ${oldVer} to ${newVer}`);
 };
 
+/**
+ * Minimal view of the localforage table that stores the vaultRandomID mapping.
+ * Kept as an interface so the lookup logic can be tested with an in-memory
+ * implementation.
+ */
+export interface VaultRandomIDMappingStore {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<any>;
+}
+
+/**
+ * Resolve (or create) the vaultRandomID for a vault base path.
+ *
+ * The vaultRandomID stored in data.json is the stable identity of this vault:
+ * unlike the IndexedDB `path2id` key (which is derived from the base path and
+ * can change on iOS when the app container UUID changes), data.json stays with
+ * the vault itself. So the config-file id wins when present, then we fall back
+ * to the existing path mapping, and finally create a new id. The result is
+ * always written back to both mapping directions so a later exact-path lookup
+ * keeps working.
+ */
+export const resolveVaultRandomID = async (
+  mappingTbl: VaultRandomIDMappingStore,
+  vaultBasePath: string,
+  vaultRandomIDFromConfigFile: string
+): Promise<string> => {
+  let vaultRandomID = vaultRandomIDFromConfigFile;
+
+  if (vaultRandomID === "") {
+    const vaultRandomIDInDB = await mappingTbl.getItem(
+      `path2id\t${vaultBasePath}`
+    );
+    if (vaultRandomIDInDB !== null && vaultRandomIDInDB !== "") {
+      vaultRandomID = vaultRandomIDInDB;
+    }
+  }
+
+  if (vaultRandomID === "") {
+    vaultRandomID = nanoid();
+  }
+
+  await mappingTbl.setItem(`path2id\t${vaultBasePath}`, vaultRandomID);
+  await mappingTbl.setItem(`id2path\t${vaultRandomID}`, vaultBasePath);
+
+  return vaultRandomID;
+};
+
 export const prepareDBs = async (
   vaultBasePath: string,
   vaultRandomIDFromOldConfigFile: string,
@@ -231,29 +278,11 @@ export const prepareDBs = async (
   } as InternalDBs;
 
   // try to get vaultRandomID firstly
-  let vaultRandomID = "";
-  const vaultRandomIDInDB: string | null =
-    await db.vaultRandomIDMappingTbl.getItem(`path2id\t${vaultBasePath}`);
-  if (vaultRandomIDInDB === null) {
-    if (vaultRandomIDFromOldConfigFile !== "") {
-      // reuse the old config id
-      vaultRandomID = vaultRandomIDFromOldConfigFile;
-    } else {
-      // no old config id, we create a random one
-      vaultRandomID = nanoid();
-    }
-    // save the id back
-    await db.vaultRandomIDMappingTbl.setItem(
-      `path2id\t${vaultBasePath}`,
-      vaultRandomID
-    );
-    await db.vaultRandomIDMappingTbl.setItem(
-      `id2path\t${vaultRandomID}`,
-      vaultBasePath
-    );
-  } else {
-    vaultRandomID = vaultRandomIDInDB;
-  }
+  const vaultRandomID = await resolveVaultRandomID(
+    db.vaultRandomIDMappingTbl,
+    vaultBasePath,
+    vaultRandomIDFromOldConfigFile
+  );
 
   if (vaultRandomID === "") {
     throw Error("no vaultRandomID found or generated");
