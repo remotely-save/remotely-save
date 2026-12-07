@@ -1704,19 +1704,11 @@ export default class RemotelySavePlugin extends Plugin {
   }
 
   async getVaultRandomIDFromOldConfigFile() {
-    let vaultRandomID = "";
-    if (this.settings.vaultRandomID !== undefined) {
-      // In old version, the vault id is saved in data.json
-      // But we want to store it in localForage later
-      if (this.settings.vaultRandomID !== "") {
-        // a real string was assigned before
-        vaultRandomID = this.settings.vaultRandomID;
-      }
-      console.debug("vaultRandomID is no longer saved in data.json");
-      delete this.settings.vaultRandomID;
-      await this.saveSettings();
-    }
-    return vaultRandomID;
+    // The id stored in data.json is the stable identity of this vault.
+    // Keep it (do not delete it) so it survives IndexedDB wipes and iOS
+    // container UUID changes, both of which would otherwise orphan the
+    // prevSync records keyed by this id.
+    return this.settings.vaultRandomID ?? "";
   }
 
   async trash(x: string) {
@@ -1745,13 +1737,34 @@ export default class RemotelySavePlugin extends Plugin {
     vaultRandomIDFromOldConfigFile: string,
     profileID: string
   ) {
+    const checkOldPathExists = (storedPath: string): boolean | undefined => {
+      if (!Platform.isDesktopApp) {
+        return undefined;
+      }
+      try {
+        const nodeRequire = (window as any).require;
+        const fs = nodeRequire?.("fs");
+        if (fs?.existsSync === undefined) {
+          return undefined;
+        }
+        return fs.existsSync(storedPath) as boolean;
+      } catch (e) {
+        return undefined;
+      }
+    };
+
     const { db, vaultRandomID } = await prepareDBs(
       vaultBasePath,
       vaultRandomIDFromOldConfigFile,
-      profileID
+      profileID,
+      checkOldPathExists
     );
     this.db = db;
     this.vaultRandomID = vaultRandomID;
+    if (this.settings.vaultRandomID !== vaultRandomID) {
+      this.settings.vaultRandomID = vaultRandomID;
+      await this.saveSettings();
+    }
   }
 
   enableAutoSyncIfSet() {
