@@ -3,6 +3,7 @@ import { strict as assert } from "assert";
 import type { Entity } from "../src/baseTypes";
 import {
   resolveVaultRandomID,
+  shouldReuseVaultRandomID,
   type VaultRandomIDMappingStore,
 } from "../src/localdb";
 import { syncer } from "../pro/src/sync";
@@ -34,6 +35,52 @@ const entity = (key: string, mtime: number, size: number): Entity => ({
   size,
   sizeRaw: size,
   sizeEnc: size,
+});
+
+describe("shouldReuseVaultRandomID", () => {
+  it("should reuse when the old path no longer exists", () => {
+    assert.equal(
+      shouldReuseVaultRandomID({
+        storedPath: "/old/path",
+        currentPath: "/new/path",
+        oldPathExists: false,
+      }),
+      "reuse"
+    );
+  });
+
+  it("should reuse when existence is unknown", () => {
+    assert.equal(
+      shouldReuseVaultRandomID({
+        storedPath: "/old/path",
+        currentPath: "/new/path",
+        oldPathExists: undefined,
+      }),
+      "reuse"
+    );
+  });
+
+  it("should create a new id when the old path still exists", () => {
+    assert.equal(
+      shouldReuseVaultRandomID({
+        storedPath: "/old/path",
+        currentPath: "/new/path",
+        oldPathExists: true,
+      }),
+      "new"
+    );
+  });
+
+  it("should reuse when the stored path is the current path", () => {
+    assert.equal(
+      shouldReuseVaultRandomID({
+        storedPath: "/same/path",
+        currentPath: "/same/path",
+        oldPathExists: true,
+      }),
+      "reuse"
+    );
+  });
 });
 
 describe("resolveVaultRandomID", () => {
@@ -68,6 +115,38 @@ describe("resolveVaultRandomID", () => {
 
     assert.ok(id !== "");
     assert.equal(await kv.getItem(`path2id\t${path}`), id);
+  });
+
+  it("should give a copied vault a new id without overwriting the original mapping", async () => {
+    const kv = new InMemoryKV();
+    const originalPath = pathWith(UUID_A, "MyVault");
+    const copyPath = pathWith(UUID_A, "MyVault-copy");
+    await kv.setItem("id2path\toriginal-id", originalPath);
+    await kv.setItem(`path2id\t${originalPath}`, "original-id");
+
+    const copyID = await resolveVaultRandomID(
+      kv,
+      copyPath,
+      "original-id",
+      () => true
+    );
+
+    assert.notEqual(copyID, "original-id");
+    assert.equal(await kv.getItem("id2path\toriginal-id"), originalPath);
+    assert.equal(await kv.getItem(`id2path\t${copyID}`), copyPath);
+    assert.equal(await kv.getItem(`path2id\t${copyPath}`), copyID);
+  });
+
+  it("should reuse the id for a moved vault when the old path is gone", async () => {
+    const kv = new InMemoryKV();
+    const oldPath = pathWith(UUID_A, "MyVault");
+    const newPath = pathWith(UUID_B, "MyVault");
+    await kv.setItem("id2path\tsame-id", oldPath);
+
+    const id = await resolveVaultRandomID(kv, newPath, "same-id", () => false);
+
+    assert.equal(id, "same-id");
+    assert.equal(await kv.getItem(`id2path\tsame-id`), newPath);
   });
 });
 

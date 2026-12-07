@@ -1737,10 +1737,27 @@ export default class RemotelySavePlugin extends Plugin {
     vaultRandomIDFromOldConfigFile: string,
     profileID: string
   ) {
+    const checkOldPathExists = (storedPath: string): boolean | undefined => {
+      if (!Platform.isDesktopApp) {
+        return undefined;
+      }
+      try {
+        const nodeRequire = (window as any).require;
+        const fs = nodeRequire?.("fs");
+        if (fs?.existsSync === undefined) {
+          return undefined;
+        }
+        return fs.existsSync(storedPath) as boolean;
+      } catch (e) {
+        return undefined;
+      }
+    };
+
     const { db, vaultRandomID } = await prepareDBs(
       vaultBasePath,
       vaultRandomIDFromOldConfigFile,
-      profileID
+      profileID,
+      checkOldPathExists
     );
     this.db = db;
     this.vaultRandomID = vaultRandomID;

@@ -190,6 +190,35 @@ export interface VaultRandomIDMappingStore {
   setItem(key: string, value: string): Promise<any>;
 }
 
+export type OldPathExistsChecker = (
+  storedPath: string
+) => boolean | undefined;
+
+/**
+ * Decide whether the data.json id should be reused for the current path.
+ *
+ * A different stored path plus a still-existing old path means this vault is a
+ * copy of another vault on the same machine; sharing one id would make the two
+ * vaults share the same IndexedDB record namespace. When the old path is gone
+ * the vault was moved or reinstalled and the id must be reused. When we cannot
+ * tell whether the old path exists (mobile), reuse is the safe fallback.
+ */
+export const shouldReuseVaultRandomID = (input: {
+  storedPath: string | undefined;
+  currentPath: string;
+  oldPathExists: boolean | undefined;
+}): "reuse" | "new" => {
+  if (
+    input.storedPath !== undefined &&
+    input.storedPath !== "" &&
+    input.storedPath !== input.currentPath &&
+    input.oldPathExists === true
+  ) {
+    return "new";
+  }
+  return "reuse";
+};
+
 /**
  * Resolve (or create) the vaultRandomID for a vault base path.
  *
@@ -197,18 +226,31 @@ export interface VaultRandomIDMappingStore {
  * unlike the IndexedDB `path2id` key (which is derived from the base path and
  * can change on iOS when the app container UUID changes), data.json stays with
  * the vault itself. So the config-file id wins when present, then we fall back
- * to the existing path mapping, and finally create a new id. The result is
- * always written back to both mapping directions so a later exact-path lookup
- * keeps working.
+ * to the existing path mapping, and finally create a new id. A copied vault
+ * (same id, different path that still exists) gets a new id so the copy does
+ * not share the original vault's records. The result is always written back to
+ * both mapping directions so a later exact-path lookup keeps working.
  */
 export const resolveVaultRandomID = async (
   mappingTbl: VaultRandomIDMappingStore,
   vaultBasePath: string,
-  vaultRandomIDFromConfigFile: string
+  vaultRandomIDFromConfigFile: string,
+  checkOldPathExists: OldPathExistsChecker = () => undefined
 ): Promise<string> => {
-  let vaultRandomID = vaultRandomIDFromConfigFile;
+  let vaultRandomID = "";
 
-  if (vaultRandomID === "") {
+  if (vaultRandomIDFromConfigFile !== "") {
+    const storedPath = await mappingTbl.getItem(
+      `id2path\t${vaultRandomIDFromConfigFile}`
+    );
+    const reuse = shouldReuseVaultRandomID({
+      storedPath: storedPath ?? undefined,
+      currentPath: vaultBasePath,
+      oldPathExists:
+        storedPath !== null ? checkOldPathExists(storedPath) : undefined,
+    });
+    vaultRandomID = reuse === "new" ? nanoid() : vaultRandomIDFromConfigFile;
+  } else {
     const vaultRandomIDInDB = await mappingTbl.getItem(
       `path2id\t${vaultBasePath}`
     );
@@ -230,7 +272,8 @@ export const resolveVaultRandomID = async (
 export const prepareDBs = async (
   vaultBasePath: string,
   vaultRandomIDFromOldConfigFile: string,
-  profileID: string
+  profileID: string,
+  checkOldPathExists: OldPathExistsChecker = () => undefined
 ) => {
   const db = {
     versionTbl: localforage.createInstance({
@@ -281,7 +324,8 @@ export const prepareDBs = async (
   const vaultRandomID = await resolveVaultRandomID(
     db.vaultRandomIDMappingTbl,
     vaultBasePath,
-    vaultRandomIDFromOldConfigFile
+    vaultRandomIDFromOldConfigFile,
+    checkOldPathExists
   );
 
   if (vaultRandomID === "") {
