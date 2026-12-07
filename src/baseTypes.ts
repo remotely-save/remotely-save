@@ -149,6 +149,7 @@ export interface SyncSafetyConfig {
   baselinePrevSyncCount?: number;
   lastDangerCount?: number;
   lastDangerHash?: string;
+  pausedForManualReview?: boolean;
 }
 
 export interface RemotelySavePluginSettings {

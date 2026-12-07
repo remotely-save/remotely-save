@@ -119,7 +119,9 @@ import {
   countRegularFiles,
   findPushBackDangerKeys,
   shouldBlockBecauseDanger,
+  shouldCheckPushBack,
   shouldRunSafetyCheck,
+  shouldSkipAutoSyncDueToPause,
 } from "./syncSafety";
 import { SyncSafetyModal } from "./syncSafetyModal";
 
@@ -244,6 +246,25 @@ export default class RemotelySavePlugin extends Plugin {
   appContainerObserver?: MutationObserver;
 
   async syncRun(triggerSource: SyncTriggerSourceType = "manual") {
+    if (
+      shouldSkipAutoSyncDueToPause(
+        triggerSource,
+        this.settings.syncSafety?.pausedForManualReview
+      )
+    ) {
+      return;
+    }
+    if (
+      (triggerSource === "manual" || triggerSource === "dry") &&
+      this.settings.syncSafety?.pausedForManualReview === true
+    ) {
+      this.settings.syncSafety = {
+        ...this.settings.syncSafety,
+        pausedForManualReview: false,
+      };
+      await this.saveSettings();
+    }
+
     let profiler: Profiler | undefined = undefined;
     if (this.settings.profiler?.enable ?? false) {
       profiler = new Profiler(
@@ -571,8 +592,10 @@ export default class RemotelySavePlugin extends Plugin {
         return;
       }
 
+      const shouldCheckPush =
+        shouldCheckPushBack(this.settings.syncDirection ?? "bidirectional");
       const dangerKeys =
-        countRegularFiles(remoteEntities) === 0
+        !shouldCheckPush || countRegularFiles(remoteEntities) === 0
           ? []
           : findPushBackDangerKeys({
               prevSyncRecords: safetyPrevSyncRecords,
@@ -622,6 +645,11 @@ export default class RemotelySavePlugin extends Plugin {
               "Sync paused for safety: previous sync records are missing on this device. Please run a manual sync to review.",
               10000
             );
+            this.settings.syncSafety = {
+              ...this.settings.syncSafety,
+              pausedForManualReview: true,
+            };
+            await this.saveSettings();
             return;
           }
         }
@@ -653,17 +681,24 @@ export default class RemotelySavePlugin extends Plugin {
     fsEncrypt.closeResources();
     (profiler as Profiler | undefined)?.clear();
 
-    // Refresh the baseline used by the next pre-sync safety check.
+    // Refresh the baseline used by the next pre-sync safety check. Only write
+    // data.json when the value actually changes so a sync that changes nothing
+    // does not keep touching the config file.
     const refreshedPrevSyncRecords = await getAllPrevSyncRecordsByVaultAndProfile(
       this.db,
       this.vaultRandomID,
       profileID
     );
-    this.settings.syncSafety = {
-      ...this.settings.syncSafety,
-      baselinePrevSyncCount: refreshedPrevSyncRecords.length,
-    };
-    await this.saveSettings();
+    if (
+      this.settings.syncSafety?.baselinePrevSyncCount !==
+      refreshedPrevSyncRecords.length
+    ) {
+      this.settings.syncSafety = {
+        ...this.settings.syncSafety,
+        baselinePrevSyncCount: refreshedPrevSyncRecords.length,
+      };
+      await this.saveSettings();
+    }
 
     this.syncEvent?.trigger("SYNC_DONE");
   }

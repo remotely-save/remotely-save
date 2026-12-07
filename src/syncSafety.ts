@@ -1,4 +1,4 @@
-import type { Entity } from "./baseTypes";
+import type { Entity, SyncDirectionType, SyncTriggerSourceType } from "./baseTypes";
 
 /**
  * Safety-net helpers that run before the sync engine is invoked.
@@ -96,6 +96,38 @@ export const findPushBackDangerKeys = (
   }
 
   return result;
+};
+
+export const isAutoTrigger = (
+  triggerSource: SyncTriggerSourceType
+): boolean => {
+  return (
+    triggerSource === "auto" ||
+    triggerSource === "auto_once_init" ||
+    triggerSource === "auto_sync_on_save"
+  );
+};
+
+/**
+ * When an auto sync was paused for safety, further auto runs should return
+ * without walking the remote again or showing another notice. Manual sync
+ * re-evaluates and clears the flag.
+ */
+export const shouldSkipAutoSyncDueToPause = (
+  triggerSource: SyncTriggerSourceType,
+  pausedForManualReview: boolean | undefined
+): boolean => {
+  return isAutoTrigger(triggerSource) && pausedForManualReview === true;
+};
+
+export const shouldCheckPushBack = (
+  syncDirection: SyncDirectionType
+): boolean => {
+  return (
+    syncDirection === "bidirectional" ||
+    syncDirection === "incremental_push_only" ||
+    syncDirection === "incremental_push_and_delete_only"
+  );
 };
 
 export const shouldBlockBecauseDanger = (

@@ -1,13 +1,16 @@
 import { strict as assert } from "assert";
 
 import type { Entity } from "../src/baseTypes";
+import { getAllPrevSyncRecordsByVaultAndProfile } from "../src/localdb";
 import {
   computeDangerSummaryHash,
   countRegularFiles,
   findPushBackDangerKeys,
   isEntityUnchangedComparedToPrevSync,
   shouldBlockBecauseDanger,
+  shouldCheckPushBack,
   shouldRunSafetyCheck,
+  shouldSkipAutoSyncDueToPause,
 } from "../src/syncSafety";
 
 const entity = (key: string, mtime: number, size: number): Entity => ({
@@ -141,5 +144,62 @@ describe("computeDangerSummaryHash", () => {
 
   it("should differ when the set differs", () => {
     assert.notEqual(computeDangerSummaryHash(["a.md"]), computeDangerSummaryHash(["a.md", "b.md"]));
+  });
+});
+
+describe("shouldSkipAutoSyncDueToPause", () => {
+  it("should skip auto triggers when paused", () => {
+    assert.ok(shouldSkipAutoSyncDueToPause("auto", true));
+    assert.ok(shouldSkipAutoSyncDueToPause("auto_once_init", true));
+    assert.ok(shouldSkipAutoSyncDueToPause("auto_sync_on_save", true));
+  });
+
+  it("should never skip manual or dry triggers", () => {
+    assert.ok(!shouldSkipAutoSyncDueToPause("manual", true));
+    assert.ok(!shouldSkipAutoSyncDueToPause("dry", true));
+  });
+
+  it("should not skip when not paused", () => {
+    assert.ok(!shouldSkipAutoSyncDueToPause("auto", false));
+    assert.ok(!shouldSkipAutoSyncDueToPause("auto", undefined));
+  });
+});
+
+describe("shouldCheckPushBack", () => {
+  it("should check only when the direction can push", () => {
+    assert.ok(shouldCheckPushBack("bidirectional"));
+    assert.ok(shouldCheckPushBack("incremental_push_only"));
+    assert.ok(shouldCheckPushBack("incremental_push_and_delete_only"));
+    assert.ok(!shouldCheckPushBack("incremental_pull_only"));
+    assert.ok(!shouldCheckPushBack("incremental_pull_and_delete_only"));
+  });
+});
+
+describe("getAllPrevSyncRecordsByVaultAndProfile returns unprefixed keys", () => {
+  it("should return the stored entity with its original key", async () => {
+    const fakeDB = {
+      prevSyncRecordsTbl: {
+        getItems: async () => ({
+          "vid\tprofile\tnote-01.md": {
+            key: "note-01.md",
+            keyRaw: "note-01.md",
+            size: 1,
+            sizeRaw: 1,
+            sizeEnc: 1,
+            mtimeCli: 100,
+            mtimeSvr: 100,
+          },
+        }),
+      },
+    };
+
+    const records = await getAllPrevSyncRecordsByVaultAndProfile(
+      fakeDB as any,
+      "vid",
+      "profile"
+    );
+
+    assert.equal(records.length, 1);
+    assert.equal(records[0].key, "note-01.md");
   });
 });
