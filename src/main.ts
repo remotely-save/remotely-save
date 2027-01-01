@@ -6,6 +6,7 @@ import { FileText, RefreshCcw, RotateCcw, createElement } from "lucide";
 import {
   Events,
   FileSystemAdapter,
+  type Menu,
   type Modal,
   Notice,
   Platform,
@@ -1298,6 +1299,7 @@ export default class RemotelySavePlugin extends Plugin {
     // });
 
     this.enableCheckingFileStat();
+    this.enableEditorMenuSyncItem();
 
     if (!this.settings.agreeToUseSyncV3) {
       const syncAlgoV3Modal = new SyncAlgoV3Modal(this.app, this);
@@ -1912,6 +1914,37 @@ export default class RemotelySavePlugin extends Plugin {
                 new Notice(JSON.stringify(s, null, 2), 10000);
               });
           });
+        })
+      );
+    });
+  }
+
+  enableEditorMenuSyncItem() {
+    this.app.workspace.onLayoutReady(() => {
+      const t = (x: TransItemType, vars?: any) => {
+        return this.i18n.t(x, vars);
+      };
+      const addSyncMenuItem = (menu: Menu) => {
+        menu.addItem((item) => {
+          item
+            .setTitle(t("menu_start_sync"))
+            .setIcon(iconNameSyncWait)
+            .onClick(() => {
+              this.syncRun("manual");
+            });
+        });
+      };
+
+      // the "more options" menu of a file/pane
+      this.registerEvent(
+        this.app.workspace.on("file-menu", (menu) => {
+          addSyncMenuItem(menu);
+        })
+      );
+      // the context menu of the editor
+      this.registerEvent(
+        this.app.workspace.on("editor-menu", (menu) => {
+          addSyncMenuItem(menu);
         })
       );
     });

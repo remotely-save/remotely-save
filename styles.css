@@ -242,3 +242,26 @@
 .pro-revoke-auth-button-hide {
   display: none;
 }
+
+/* collapsible settings groups */
+.settings-collapsible {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 12px;
+  margin-top: 18px;
+}
+
+.settings-collapsible-summary {
+  cursor: pointer;
+  font-size: 1.3em;
+  font-weight: var(--h2-weight, 700);
+  color: var(--text-normal);
+  margin-bottom: 8px;
+}
+
+.settings-collapsible-summary:hover {
+  color: var(--text-accent);
+}
+
+.settings-collapsible-content {
+  padding-left: 4px;
+}

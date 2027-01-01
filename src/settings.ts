@@ -556,15 +556,30 @@ export class OnedriveAuthModal extends Modal {
   async onOpen() {
     const { contentEl } = this;
 
-    const { authUrl, verifier } = await getAuthUrlAndVerifierOnedrive(
-      this.plugin.settings.onedrive.clientID,
-      this.plugin.settings.onedrive.authority
-    );
-    this.plugin.oauth2Info.verifier = verifier;
-
     const t = (x: TransItemType, vars?: any) => {
       return this.plugin.i18n.t(x, vars);
     };
+
+    let authUrl = "";
+    let verifier = "";
+    try {
+      const res = await getAuthUrlAndVerifierOnedrive(
+        this.plugin.settings.onedrive.clientID,
+        this.plugin.settings.onedrive.authority
+      );
+      authUrl = res.authUrl;
+      verifier = res.verifier;
+    } catch (e) {
+      console.error(e);
+      // never leave the user with an empty modal,
+      // the auth url can't be generated in some cases (e.g. empty client id).
+      contentEl.createEl("p", {
+        text: t("modal_onedriveauth_error"),
+      });
+      contentEl.createEl("p", { text: `${e}` });
+      return;
+    }
+    this.plugin.oauth2Info.verifier = verifier;
 
     t("modal_onedriveauth_shortdesc")
       .split("\n")
@@ -819,6 +834,46 @@ export const wrapTextWithPasswordHide = (text: TextComponent) => {
   // the init type of text el is password
   text.inputEl.setAttribute("type", "password");
   return text;
+};
+
+/**
+ * The settings page contains many remote services and many options,
+ * which makes it extremely long. Wrap every section into a <details> element,
+ * so that each group can be collapsed and expanded by the user.
+ * The first <h2> of the section is used as the title of the group.
+ */
+const makeSettingsSectionCollapsible = (
+  sectionEl: HTMLElement,
+  startExpanded: boolean
+) => {
+  const titleEl = sectionEl.querySelector("h2");
+  if (titleEl === null) {
+    return;
+  }
+
+  const detailsEl = document.createElement("details");
+  detailsEl.classList.add("settings-collapsible");
+  if (startExpanded) {
+    detailsEl.setAttribute("open", "");
+  }
+
+  const summaryEl = document.createElement("summary");
+  summaryEl.classList.add("settings-collapsible-summary");
+  summaryEl.setText(titleEl.textContent ?? "");
+  detailsEl.appendChild(summaryEl);
+
+  const contentEl = document.createElement("div");
+  contentEl.classList.add("settings-collapsible-content");
+  for (const child of Array.from(sectionEl.childNodes)) {
+    if (child === titleEl) {
+      continue;
+    }
+    // appending a node moves it, so this empties the original section
+    contentEl.appendChild(child);
+  }
+  detailsEl.appendChild(contentEl);
+  titleEl.remove();
+  sectionEl.appendChild(detailsEl);
 };
 
 export class RemotelySaveSettingTab extends PluginSettingTab {
@@ -1389,6 +1444,23 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
           ).open();
         });
       });
+
+    if ((this.plugin.settings.onedrive.clientID ?? "").trim() === "") {
+      // the plugin is built without the ONEDRIVE_CLIENT_ID env variable,
+      // so let the user fill in the client id of their own azure app registration.
+      new Setting(onedriveDiv)
+        .setName(t("settings_onedrive_clientid"))
+        .setDesc(t("settings_onedrive_clientid_desc"))
+        .addText((text) =>
+          text
+            .setPlaceholder("00000000-0000-0000-0000-000000000000")
+            .setValue(this.plugin.settings.onedrive.clientID ?? "")
+            .onChange(async (value) => {
+              this.plugin.settings.onedrive.clientID = value.trim();
+              await this.plugin.saveSettings();
+            })
+        );
+    }
 
     new Setting(onedriveAuthDiv)
       .setName(t("settings_onedrive_auth"))
@@ -3019,6 +3091,35 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
           this.plugin.unload();
         });
       });
+
+    //////////////////////////////////////////////////
+    // below for making every group collapsible
+    //////////////////////////////////////////////////
+
+    // all the sections are created above, so they can be wrapped here.
+    // the remote services are expanded by default,
+    // while the advanced/import-export/debug groups are collapsed.
+    const collapsibleSections: [HTMLElement, boolean][] = [
+      [s3Div, true],
+      [dropboxDiv, true],
+      [onedriveDiv, true],
+      [onedriveFullDiv, true],
+      [webdavDiv, true],
+      [webdisDiv, true],
+      [googleDriveDiv, true],
+      [boxDiv, true],
+      [pCloudDiv, true],
+      [yandexDiskDiv, true],
+      [koofrDiv, true],
+      [azureBlobStorageDiv, true],
+      [basicDiv, true],
+      [advDiv, false],
+      [importExportDiv, false],
+      [debugDiv, false],
+    ];
+    for (const [sectionEl, startExpanded] of collapsibleSections) {
+      makeSettingsSectionCollapsible(sectionEl, startExpanded);
+    }
   }
 
   hide() {

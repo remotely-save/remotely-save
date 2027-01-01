@@ -24,10 +24,24 @@ import { bufferToArrayBuffer } from "./misc";
 const SCOPES = ["User.Read", "Files.ReadWrite.AppFolder", "offline_access"];
 const REDIRECT_URI = `obsidian://${COMMAND_CALLBACK_ONEDRIVE}`;
 
+// https://learn.microsoft.com/en-us/azure/active-directory/develop/msal-authorization-errors
+// the authority is required by msal, but it can be omitted when building the
+// plugin from source (no .env file), so always fall back to the consumer endpoint.
+export const ONEDRIVE_AUTHORITY_FALLBACK =
+  "https://login.microsoftonline.com/consumers";
+
+export const getOnedriveAuthority = (authority?: string) => {
+  const realAuthority = (authority ?? "").trim().replace(/\/+$/, "");
+  if (realAuthority === "") {
+    return ONEDRIVE_AUTHORITY_FALLBACK;
+  }
+  return realAuthority;
+};
+
 export const DEFAULT_ONEDRIVE_CONFIG: OnedriveConfig = {
   accessToken: "",
   clientID: ONEDRIVE_CLIENT_ID ?? "",
-  authority: ONEDRIVE_AUTHORITY ?? "",
+  authority: getOnedriveAuthority(ONEDRIVE_AUTHORITY),
   refreshToken: "",
   accessTokenExpiresInSeconds: 0,
   accessTokenExpiresAtTime: 0,
@@ -46,6 +60,17 @@ export async function getAuthUrlAndVerifier(
   clientID: string,
   authority: string
 ) {
+  // msal throws an obscure "Cannot read properties of undefined" error if the
+  // authority or the client id is empty (e.g. when the plugin is built without
+  // the ONEDRIVE_CLIENT_ID and ONEDRIVE_AUTHORITY env variables),
+  // so check them here and report something actionable instead.
+  const realClientID = (clientID ?? "").trim();
+  if (realClientID === "") {
+    throw Error(
+      "The OneDrive client id is empty. Please fill in a client id of an Azure app registration (with the redirect URI obsidian://remotely-save-cb-onedrive) in the OneDrive settings, or rebuild the plugin with ONEDRIVE_CLIENT_ID set."
+    );
+  }
+
   const cryptoProvider = new CryptoProvider();
   const { verifier, challenge } = await cryptoProvider.generatePkceCodes();
 
@@ -64,8 +89,8 @@ export async function getAuthUrlAndVerifier(
 
   const pca = new PublicClientApplication({
     auth: {
-      clientId: clientID,
-      authority: authority,
+      clientId: realClientID,
+      authority: getOnedriveAuthority(authority),
     },
   });
   const authCodeUrl = await pca.getAuthCodeUrl(authCodeUrlParams);
@@ -124,12 +149,11 @@ export const sendAuthReq = async (
   // https://docs.microsoft.com/en-us/onedrive/developer/rest-api/getting-started/graph-oauth?view=odsp-graph-online#code-flow
   try {
     const rsp1 = await request({
-      url: `${authority}/oauth2/v2.0/token`,
+      url: `${getOnedriveAuthority(authority)}/oauth2/v2.0/token`,
       method: "POST",
       contentType: "application/x-www-form-urlencoded",
       body: new URLSearchParams({
-        tenant: "consumers",
-        client_id: clientID,
+        client_id: (clientID ?? "").trim(),
         scope: SCOPES.join(" "),
         code: authCode,
         redirect_uri: REDIRECT_URI,
@@ -149,6 +173,11 @@ export const sendAuthReq = async (
   } catch (e) {
     console.error(e);
     await errorCallBack(e);
+    // never return undefined: the caller reads the `error` field of the result
+    return {
+      error: "request_failed",
+      error_description: `${e}`,
+    } as AccessCodeResponseFailedType;
   }
 };
 
@@ -160,12 +189,11 @@ export const sendRefreshTokenReq = async (
   // also use Obsidian request to bypass CORS issue.
   try {
     const rsp1 = await request({
-      url: `${authority}/oauth2/v2.0/token`,
+      url: `${getOnedriveAuthority(authority)}/oauth2/v2.0/token`,
       method: "POST",
       contentType: "application/x-www-form-urlencoded",
       body: new URLSearchParams({
-        tenant: "consumers",
-        client_id: clientID,
+        client_id: (clientID ?? "").trim(),
         scope: SCOPES.join(" "),
         refresh_token: refreshToken,
         grant_type: "refresh_token",
@@ -193,10 +221,13 @@ export const setConfigBySuccessfullAuthInplace = async (
 ) => {
   console.info("start updating local info of OneDrive token");
   config.accessToken = authRes.access_token;
+  // expires_in is in seconds, so it must be converted into milliseconds;
+  // otherwise the token is considered expired immediately after the auth.
   config.accessTokenExpiresAtTime =
-    Date.now() + authRes.expires_in - 5 * 60 * 1000;
+    Date.now() + authRes.expires_in * 1000 - 5 * 60 * 1000;
   config.accessTokenExpiresInSeconds = authRes.expires_in;
-  config.refreshToken = authRes.refresh_token!;
+  // the refresh token may be omitted in the response, keep the old one then.
+  config.refreshToken = authRes.refresh_token ?? config.refreshToken;
 
   // manually set it expired after 80 days;
   config.credentialsShouldBeDeletedAtTime =
@@ -516,7 +547,9 @@ class MyAuthProvider implements AuthenticationProvider {
       }
       const r2 = r as AccessCodeResponseSuccessfulType;
       this.onedriveConfig.accessToken = r2.access_token;
-      this.onedriveConfig.refreshToken = r2.refresh_token!;
+      // the rotated refresh token may be missing in the response
+      this.onedriveConfig.refreshToken =
+        r2.refresh_token ?? this.onedriveConfig.refreshToken;
       this.onedriveConfig.accessTokenExpiresInSeconds = r2.expires_in;
       this.onedriveConfig.accessTokenExpiresAtTime =
         currentTs + r2.expires_in * 1000 - 60 * 2 * 1000;

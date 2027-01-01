@@ -103,6 +103,7 @@
   "modal_onedriveauth_shortdesc_linux": "您正在用 Linux，有可能无法跳转回来。请考虑<a href=\"https://github.com/remotely-save/remotely-save/issues/415\">使用</a> flatpack 版本的 Obsidian，或创建 <a href=\"https://github.com/remotely-save/remotely-save/blob/master/docs/linux.md\"><code>obsidian.desktop</code> 文件</a>。",
   "modal_onedriveauth_copybutton": "点击此按钮从而复制鉴权 url",
   "modal_onedriveauth_copynotice": "鉴权 url 已复制到剪贴板！",
+  "modal_onedriveauth_error": "无法开始 OneDrive 鉴权，原因是：",
   "modal_onedriverevokeauth_step1": "第 1 步：用浏览器打开以下地址，点击本插件对应的“Edit”按钮，点击“Remove these permissions”按钮。",
   "modal_onedriverevokeauth_step2": "第 2 步：点击以下按钮，清理本地保存的登录信息。",
   "modal_onedriverevokeauth_clean": "清理本地保存的登录信息",
@@ -227,6 +228,8 @@
   "settings_onedrive_auth": "鉴权",
   "settings_onedrive_auth_desc": "鉴权。",
   "settings_onedrive_auth_button": "鉴权",
+  "settings_onedrive_clientid": "OneDrive 客户端 ID",
+  "settings_onedrive_clientid_desc": "当前构建没有内置 OneDrive 客户端 ID，需要你自行填写。请在 Azure 门户创建应用注册，在「移动和桌面应用程序」平台添加重定向 URI obsidian://remotely-save-cb-onedrive，然后把应用的客户端 ID 填到这里。",
   "settings_onedrive_connect_succ": "很好！我们可连接上 OneDrive！",
   "settings_onedrive_connect_fail": "我们未能连接上 OneDrive。",
   "settings_onedrive_emptyfile": "空文件处理",
@@ -381,5 +384,6 @@
   "syncalgov3_button_agree": "同意",
   "syncalgov3_button_disagree": "不同意",
 
-  "menu_check_file_stat": "查看文件属性"
+  "menu_check_file_stat": "查看文件属性",
+  "menu_start_sync": "Remotely Save：开始同步"
 }
