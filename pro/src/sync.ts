@@ -1820,7 +1820,25 @@ export const doActualSync = async (
         continue;
       }
 
-      const queue = new PQueue({ concurrency: concurrency, autoStart: true });
+      const MOBILE_LARGE_FILE_BYTES = 15 * 1024 * 1024;
+      const isMobileLocal = (fsLocal as { isMobile?: boolean }).isMobile === true;
+      const hasLargeTransferOnMobile =
+        isMobileLocal &&
+        i === 3 &&
+        singleLevelOps.some(
+          (op) =>
+            (op.change === undefined || op.change) &&
+            Math.max(
+              op.local?.sizeRaw ?? 0,
+              op.remote?.sizeRaw ?? 0,
+              op.remote?.sizeEnc ?? 0
+            ) >= MOBILE_LARGE_FILE_BYTES
+        );
+      const effectiveConcurrency = hasLargeTransferOnMobile ? 1 : concurrency;
+      const queue = new PQueue({
+        concurrency: effectiveConcurrency,
+        autoStart: true,
+      });
       const potentialErrors: Error[] = [];
       let tooManyErrors = false;
 

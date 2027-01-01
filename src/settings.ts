@@ -460,17 +460,29 @@ class DropboxAuthModal extends Modal {
 
     if (needManualPatse) {
       let authCode = "";
+      let authTextComp: { setValue: (v: string) => any } | undefined;
       new Setting(contentEl)
         .setName(t("modal_dropboxauth_maualinput"))
         .setDesc(t("modal_dropboxauth_maualinput_desc"))
-        .addText((text) =>
-          text
+        .addText((text) => {
+          authTextComp = text;
+          return text
             .setPlaceholder("")
             .setValue("")
             .onChange((val) => {
               authCode = val.trim();
-            })
-        )
+            });
+        })
+        .addExtraButton((btn) => {
+          btn
+            .setIcon("clipboard-paste")
+            .setTooltip("Paste from clipboard")
+            .onClick(async () => {
+              const clip = (await navigator.clipboard.readText()).trim();
+              authCode = clip;
+              authTextComp?.setValue(clip);
+            });
+        })
         .addButton(async (button) => {
           button.setButtonText(t("submit"));
           button.onClick(async () => {

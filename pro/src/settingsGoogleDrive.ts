@@ -60,17 +60,29 @@ class GoogleDriveAuthModal extends Modal {
     });
 
     let refreshToken = "";
+    let tokenTextComp: { setValue: (v: string) => any } | undefined;
     new Setting(contentEl)
       .setName(t("modal_googledrivce_maualinput"))
       .setDesc(t("modal_googledrivce_maualinput_desc"))
-      .addText((text) =>
-        text
+      .addText((text) => {
+        tokenTextComp = text;
+        return text
           .setPlaceholder("")
           .setValue("")
           .onChange((val) => {
             refreshToken = val.trim();
-          })
-      )
+          });
+      })
+      .addExtraButton((btn) => {
+        btn
+          .setIcon("clipboard-paste")
+          .setTooltip("Paste from clipboard")
+          .onClick(async () => {
+            const clip = (await navigator.clipboard.readText()).trim();
+            refreshToken = clip;
+            tokenTextComp?.setValue(clip);
+          });
+      })
       .addButton(async (button) => {
         button.setButtonText(t("submit"));
         button.onClick(async () => {

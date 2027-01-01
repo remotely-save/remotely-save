@@ -1,7 +1,12 @@
 import { DEFAULT_DEBUG_FOLDER, type Entity } from "./baseTypes";
 import { FakeFs } from "./fsAll";
 
-import { TFile, TFolder, type Vault } from "obsidian";
+import {
+  type FileManager,
+  TFile,
+  TFolder,
+  type Vault,
+} from "obsidian";
 import { mkdirpInVault, statFix, unixTimeToStr } from "./misc";
 import { listFilesInObsFolder } from "./obsFolderLister";
 import type { Profiler } from "./profiler";
@@ -14,6 +19,8 @@ export class FakeFsLocal extends FakeFs {
   pluginID: string;
   profiler: Profiler | undefined;
   deleteToWhere: "obsidian" | "system";
+  fileManager?: FileManager;
+  isMobile: boolean;
   kind: "local";
   constructor(
     vault: Vault,
@@ -22,7 +29,9 @@ export class FakeFsLocal extends FakeFs {
     configDir: string,
     pluginID: string,
     profiler: Profiler | undefined,
-    deleteToWhere: "obsidian" | "system"
+    deleteToWhere: "obsidian" | "system",
+    fileManager?: FileManager,
+    isMobile = false
   ) {
     super();
 
@@ -33,6 +42,8 @@ export class FakeFsLocal extends FakeFs {
     this.pluginID = pluginID;
     this.profiler = profiler;
     this.deleteToWhere = deleteToWhere;
+    this.fileManager = fileManager;
+    this.isMobile = isMobile;
     this.kind = "local";
   }
 
@@ -171,13 +182,48 @@ export class FakeFsLocal extends FakeFs {
     return await this.vault.adapter.rename(key1, key2);
   }
 
+  async appendFile(
+    key: string,
+    chunk: ArrayBuffer,
+    mtime?: number,
+    ctime?: number
+  ): Promise<void> {
+    if (typeof this.vault.adapter.appendBinary === "function") {
+      await this.vault.adapter.appendBinary(key, chunk, {
+        mtime,
+        ctime,
+      });
+    } else {
+      const existing = (await this.vault.adapter.exists(key))
+        ? await this.vault.adapter.readBinary(key)
+        : new ArrayBuffer(0);
+      const merged = new Uint8Array(existing.byteLength + chunk.byteLength);
+      merged.set(new Uint8Array(existing), 0);
+      merged.set(new Uint8Array(chunk), existing.byteLength);
+      await this.vault.adapter.writeBinary(key, merged.buffer, {
+        mtime,
+        ctime,
+      });
+    }
+  }
+
   async rm(key: string): Promise<void> {
+    const cleanPath = key.replace(/\/+$/, "");
+    const abstractFile =
+      cleanPath !== "" ? this.vault.getAbstractFileByPath(cleanPath) : null;
     if (this.deleteToWhere === "obsidian") {
       await this.vault.adapter.trashLocal(key);
     } else {
-      // "system"
+      // "system" — try OS trash first, then Obsidian FileManager.trashFile (@since 1.6.6), then .trash
       if (!(await this.vault.adapter.trashSystem(key))) {
-        await this.vault.adapter.trashLocal(key);
+        if (
+          abstractFile !== null &&
+          typeof this.fileManager?.trashFile === "function"
+        ) {
+          await this.fileManager.trashFile(abstractFile);
+        } else {
+          await this.vault.adapter.trashLocal(key);
+        }
       }
     }
   }

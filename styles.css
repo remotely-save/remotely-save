@@ -242,3 +242,20 @@
 .pro-revoke-auth-button-hide {
   display: none;
 }
+
+/* Mobile & Obsidian 1.12+ UI layout compatibility (#1161, #1168, #1173) */
+.setting-item-control input[type="text"],
+.setting-item-control input[type="password"] {
+  min-width: 10em;
+}
+
+.modal-content a {
+  word-break: break-all;
+}
+
+.is-mobile .modal-content {
+  max-height: 75dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 35vh;
+}

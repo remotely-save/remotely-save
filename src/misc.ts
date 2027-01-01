@@ -557,26 +557,39 @@ export const changeMobileStatusBar = (
   }
 
   if (op === "enable") {
+    const syncMobileBarPosition = () => {
+      const vp = window.visualViewport;
+      if (vp && vp.height < window.innerHeight * 0.8) {
+        // Hide experimental mobile status bar while virtual keyboard is open (#1098)
+        statusbar.style.setProperty("display", "none");
+        return;
+      }
+      const bar =
+        (document.querySelector(".mobile-toolbar") as HTMLElement | null) ??
+        (document.querySelector(".mobile-navbar") as HTMLElement | null);
+      statusbar.style.setProperty("display", "flex");
+      if (bar) {
+        const height = window.getComputedStyle(bar).getPropertyValue("height");
+        if (height && height !== "0px") {
+          statusbar.style.setProperty("margin-bottom", height);
+        }
+      }
+    };
+
     const callback = async (
       mutationList: MutationRecord[],
       observer: MutationObserver
     ) => {
       for (const mutation of mutationList) {
-        // console.debug(mutation);
         if (mutation.type === "childList" && mutation.addedNodes.length > 0) {
-          const k = mutation.addedNodes[0] as Element;
+          const k = mutation.addedNodes[0];
           if (
-            k.className.contains("mobile-navbar") ||
-            k.className.contains("mobile-toolbar")
+            k instanceof HTMLElement &&
+            (k.classList.contains("mobile-navbar") ||
+              k.classList.contains("mobile-toolbar"))
           ) {
-            // have to wait, otherwise the height is not correct??
             await delay(300);
-            const height = window
-              .getComputedStyle(k as Element)
-              .getPropertyValue("height");
-
-            statusbar.style.setProperty("display", "flex");
-            statusbar.style.setProperty("margin-bottom", height);
+            syncMobileBarPosition();
           }
         }
       }
@@ -588,16 +601,11 @@ export const changeMobileStatusBar = (
       characterData: false,
       subtree: false,
     });
+    window.visualViewport?.addEventListener("resize", syncMobileBarPosition);
+    (observer as any)._rsViewportHandler = syncMobileBarPosition;
 
     try {
-      // init, manual call
-      const navBar = document.getElementsByClassName(
-        "mobile-navbar"
-      )[0] as HTMLElement;
-      // thanks to community's solution
-      const height = window.getComputedStyle(navBar).getPropertyValue("height");
-      statusbar.style.setProperty("display", "flex");
-      statusbar.style.setProperty("margin-bottom", height);
+      syncMobileBarPosition();
     } catch (e) {
       // skip
     }
@@ -606,6 +614,10 @@ export const changeMobileStatusBar = (
   } else {
     if (oldAppContainerObserver !== undefined) {
       console.debug(`disconnect oldAppContainerObserver`);
+      const vpHandler = (oldAppContainerObserver as any)._rsViewportHandler;
+      if (vpHandler) {
+        window.visualViewport?.removeEventListener("resize", vpHandler);
+      }
       oldAppContainerObserver.disconnect();
       // biome-ignore lint/style/noParameterAssign: we want gc
       oldAppContainerObserver = undefined;

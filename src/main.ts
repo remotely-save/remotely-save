@@ -247,7 +247,9 @@ export default class RemotelySavePlugin extends Plugin {
       this.app.vault.configDir,
       this.manifest.id,
       profiler,
-      this.settings.deleteToWhere ?? "system"
+      this.settings.deleteToWhere ?? "system",
+      this.app.fileManager,
+      Platform.isMobile
     );
     const fsRemote = getClient(
       this.settings,
@@ -1174,6 +1176,21 @@ export default class RemotelySavePlugin extends Plugin {
       async () => this.syncRun("manual")
     );
 
+    if (Platform.isMobile) {
+      this.registerEvent(
+        this.app.workspace.on("editor-menu", (menu) => {
+          menu.addItem((item) => {
+            item
+              .setTitle(`${this.manifest.name}: ${t("command_startsync")}`)
+              .setIcon(iconNameSyncWait)
+              .onClick(async () => {
+                await this.syncRun("manual");
+              });
+          });
+        })
+      );
+    }
+
     this.enableMobileStatusBarIfSet();
 
     // Create Status Bar Item
@@ -1888,6 +1905,17 @@ export default class RemotelySavePlugin extends Plugin {
       };
       this.registerEvent(
         this.app.workspace.on("file-menu", (menu, file) => {
+          if (Platform.isMobile) {
+            menu.addItem((item) => {
+              item
+                .setTitle(`${this.manifest.name}: ${t("command_startsync")}`)
+                .setIcon(iconNameSyncWait)
+                .onClick(async () => {
+                  await this.syncRun("manual");
+                });
+            });
+          }
+
           if (file instanceof TFolder) {
             // folder not supported yet
             return;
@@ -1906,7 +1934,9 @@ export default class RemotelySavePlugin extends Plugin {
                   this.app.vault.configDir,
                   this.manifest.id,
                   undefined,
-                  this.settings.deleteToWhere ?? "system"
+                  this.settings.deleteToWhere ?? "system",
+                  this.app.fileManager,
+                  Platform.isMobile
                 );
                 const s = await fsLocal.stat(filePath);
                 new Notice(JSON.stringify(s, null, 2), 10000);
