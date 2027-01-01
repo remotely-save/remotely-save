@@ -102,6 +102,7 @@
   "modal_onedriveauth_shortdesc_linux": "您正在用 Linux，有可能無法跳轉回來。請考慮<a href=\"https://github.com/remotely-save/remotely-save/issues/415\">使用</a> flatpack 版本的 Obsidian，或建立 <a href=\"https://github.com/remotely-save/remotely-save/blob/master/docs/linux.md\"><code>obsidian.desktop</code> 檔案</a>。",
   "modal_onedriveauth_copybutton": "點選此按鈕從而複製鑑權 url",
   "modal_onedriveauth_copynotice": "鑑權 url 已複製到剪貼簿！",
+  "modal_onedriveauth_error": "無法開始 OneDrive 鑑權，原因是：",
   "modal_onedriverevokeauth_step1": "第 1 步：用瀏覽器開啟以下地址，點選本外掛對應的“Edit”按鈕，點選“Remove these permissions”按鈕。",
   "modal_onedriverevokeauth_step2": "第 2 步：點選以下按鈕，清理本地儲存的登入資訊。",
   "modal_onedriverevokeauth_clean": "清理本地儲存的登入資訊",
@@ -226,6 +227,8 @@
   "settings_onedrive_auth": "鑑權",
   "settings_onedrive_auth_desc": "鑑權。",
   "settings_onedrive_auth_button": "鑑權",
+  "settings_onedrive_clientid": "OneDrive 用戶端 ID",
+  "settings_onedrive_clientid_desc": "目前建置沒有內建 OneDrive 用戶端 ID，需要你自行填寫。請在 Azure 入口網站建立應用程式註冊，在「行動裝置和桌面應用程式」平台新增重新導向 URI obsidian://remotely-save-cb-onedrive，然後把應用程式的用戶端 ID 填到這裡。",
   "settings_onedrive_connect_succ": "很好！我們可連線上 OneDrive！",
   "settings_onedrive_connect_fail": "我們未能連線上 OneDrive。",
   "settings_onedrive_emptyfile": "空檔案處理",
@@ -292,6 +295,7 @@
   "settings_conflictaction_desc": "如果一個檔案，在本地和伺服器都被建立或者修改了，那麼這就是一個“衝突”情況。如何處理？這個設定只在雙向同步時候生效。",
   "settings_conflictaction_keep_newer": "保留最後修改的版本（預設）",
   "settings_conflictaction_keep_larger": "保留檔案體積較大的版本",
+  "settings_conflictaction_keep_all_versions": "保留所有版本（重新命名並複製檔案）",
   "settings_cleanemptyfolder": "處理空資料夾",
   "settings_cleanemptyfolder_desc": "同步演算法主要是針對檔案處理的，您需要手動指定空資料夾如何處理。",
   "settings_cleanemptyfolder_skip": "跳過處理空資料夾（預設）",
@@ -380,5 +384,6 @@
   "syncalgov3_button_agree": "同意",
   "syncalgov3_button_disagree": "不同意",
 
-  "menu_check_file_stat": "檢視檔案屬性"
+  "menu_check_file_stat": "檢視檔案屬性",
+  "menu_start_sync": "Remotely Save：開始同步"
 }

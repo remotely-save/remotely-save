@@ -885,6 +885,12 @@ const getSyncPlanInplace = async (
                     mixedEntry.change = true;
                     keptFolder.add(getParentFolder(key));
                   }
+                } else if (conflictAction === "keep_all_versions") {
+                  // keep both sides, never overwrite or delete either one
+                  mixedEntry.decisionBranch = 303;
+                  mixedEntry.decision = "conflict_created_then_keep_all";
+                  mixedEntry.change = true;
+                  keptFolder.add(getParentFolder(key));
                 } else if (conflictAction === "smart_conflict") {
                   // try merge!
                   mixedEntry.decisionBranch = 302;
@@ -947,6 +953,12 @@ const getSyncPlanInplace = async (
                     mixedEntry.change = true;
                     keptFolder.add(getParentFolder(key));
                   }
+                } else if (conflictAction === "keep_all_versions") {
+                  // keep both sides, never overwrite or delete either one
+                  mixedEntry.decisionBranch = 304;
+                  mixedEntry.decision = "conflict_modified_then_keep_all";
+                  mixedEntry.change = true;
+                  keptFolder.add(getParentFolder(key));
                 } else if (conflictAction === "smart_conflict") {
                   // yeah, try to merge them!
                   mixedEntry.decisionBranch = 301;
@@ -1334,9 +1346,11 @@ const splitFourStepsOnEntityMappings = (
       val.decision === "conflict_created_then_keep_local" ||
       val.decision === "conflict_created_then_keep_remote" ||
       val.decision === "conflict_created_then_smart_conflict" ||
+      val.decision === "conflict_created_then_keep_all" ||
       val.decision === "conflict_modified_then_keep_local" ||
       val.decision === "conflict_modified_then_keep_remote" ||
-      val.decision === "conflict_modified_then_smart_conflict"
+      val.decision === "conflict_modified_then_smart_conflict" ||
+      val.decision === "conflict_modified_then_keep_all"
     ) {
       if (
         uploadDownloads.length === 0 ||
@@ -1675,6 +1689,47 @@ const dispatchOperationToActualV3 = async (
         }
       );
     }
+  } else if (
+    r.decision === "conflict_created_then_keep_all" ||
+    r.decision === "conflict_modified_then_keep_all"
+  ) {
+    // local: x.md -> x.dup.md -> upload to remote
+    // remote: x.md -> download to local, keeping the original name
+    // so both versions survive
+    await clearPrevSyncRecordByVaultAndProfile(
+      db,
+      vaultRandomID,
+      profileID,
+      r.key
+    );
+    const mtimeCli = (await fsLocal.stat(r.key)).mtimeCli!;
+    await tryDuplicateFile(
+      r.key,
+      fsLocal,
+      fsEncrypt,
+      async (upload) => {
+        if (upload !== undefined) {
+          // TODO: abstract away the dirty hack
+          fullfillMTimeOfRemoteEntityInplace(upload, mtimeCli);
+          await upsertPrevSyncRecordByVaultAndProfile(
+            db,
+            vaultRandomID,
+            profileID,
+            upload
+          );
+        }
+      },
+      async (download) => {
+        if (download !== undefined) {
+          await upsertPrevSyncRecordByVaultAndProfile(
+            db,
+            vaultRandomID,
+            profileID,
+            download
+          );
+        }
+      }
+    );
   } else if (r.decision === "folder_to_be_created") {
     await fsLocal.mkdir(r.key);
     const { entity } = await copyFolder(r.key, fsLocal, fsEncrypt);
