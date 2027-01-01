@@ -4,7 +4,7 @@
     "inlineSourceMap": true,
     "inlineSources": true,
     "module": "ESNext",
-    "target": "es6",
+    "target": "es2020",
     "strict": true,
     "allowJs": true,
     "noImplicitAny": true,
@@ -14,7 +14,7 @@
     "esModuleInterop": true,
     "importHelpers": true,
     "isolatedModules": true,
-    "lib": ["dom", "es5", "scripthost", "es2015", "webworker"]
+    "lib": ["dom", "es2020", "scripthost", "webworker"]
   },
   "include": ["src/global.d.ts", "**/*.ts"]
 }

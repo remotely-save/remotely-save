@@ -1,6 +1,6 @@
 import merge from "lodash/merge";
 import Mustache from "mustache";
-import { moment } from "obsidian";
+import { getLanguage, moment } from "obsidian";
 
 import { LANGS as LANGS_PRO } from "../pro/src/langs";
 import { LANGS as LANGS_BASIC } from "./langs";
@@ -27,11 +27,22 @@ export class I18n {
   }
 
   _get(key: TransItemType) {
-    let realLang = this.lang;
-    if (this.lang === "auto" && moment.locale().replace("-", "_") in LANGS) {
-      realLang = moment.locale().replace("-", "_") as LangType;
-    } else {
-      realLang = "en";
+    let realLang: LangType = "en";
+    if (this.lang !== "auto" && this.lang in LANGS) {
+      realLang = this.lang;
+    } else if (this.lang === "auto") {
+      const rawLocale =
+        (typeof getLanguage === "function" ? getLanguage() : undefined) ||
+        moment?.locale?.() ||
+        "en";
+      const norm = rawLocale.toLowerCase().replace("-", "_");
+      if (norm in LANGS) {
+        realLang = norm as LangType;
+      } else if (norm === "zh" || norm.startsWith("zh_hans")) {
+        realLang = "zh_cn";
+      } else if (norm.startsWith("zh_hant") || norm === "zh_hk") {
+        realLang = "zh_tw";
+      }
     }
 
     const res: string =

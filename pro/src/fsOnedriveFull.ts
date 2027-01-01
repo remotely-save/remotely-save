@@ -7,7 +7,7 @@ import type {
   User,
 } from "@microsoft/microsoft-graph-types";
 import cloneDeep from "lodash/cloneDeep";
-import { request, requestUrl } from "obsidian";
+import { type RequestUrlParam, requestUrl } from "obsidian";
 import {
   DEFAULT_CONTENT_TYPE,
   type Entity,
@@ -101,6 +101,45 @@ export interface AccessCodeResponseFailedType {
   correlation_id: string;
 }
 
+const requestJsonByObsidian = async (
+  param: RequestUrlParam,
+  allowErrorJson = false
+) => {
+  const rsp = await requestUrl({
+    ...param,
+    throw: false,
+  });
+  if (rsp.status >= 400 && !allowErrorJson) {
+    const err = new Error(
+      `Request failed, status ${rsp.status}: ${rsp.text}`
+    ) as Error & { status?: number };
+    err.status = rsp.status;
+    throw err;
+  }
+  if (rsp.text === undefined || rsp.text === "") {
+    if (rsp.status >= 400) {
+      const err = new Error(`Request failed, status ${rsp.status}`) as Error & {
+        status?: number;
+      };
+      err.status = rsp.status;
+      throw err;
+    }
+    return {};
+  }
+  try {
+    return JSON.parse(rsp.text);
+  } catch (parseErr) {
+    if (rsp.status >= 400) {
+      const err = new Error(
+        `Request failed, status ${rsp.status}: ${rsp.text}`
+      ) as Error & { status?: number };
+      err.status = rsp.status;
+      throw err;
+    }
+    throw parseErr;
+  }
+};
+
 export const sendAuthReq = async (
   clientID: string,
   authority: string,
@@ -125,22 +164,23 @@ export const sendAuthReq = async (
   // https://docs.microsoft.com/en-us/azure/active-directory/develop/v2-oauth2-auth-code-flow
   // https://docs.microsoft.com/en-us/onedrive/developer/rest-api/getting-started/graph-oauth?view=odsp-graph-online#code-flow
   try {
-    const rsp1 = await request({
-      url: `${authority}/oauth2/v2.0/token`,
-      method: "POST",
-      contentType: "application/x-www-form-urlencoded",
-      body: new URLSearchParams({
-        tenant: "consumers",
-        client_id: clientID,
-        scope: SCOPES.join(" "),
-        code: authCode,
-        redirect_uri: REDIRECT_URI,
-        grant_type: "authorization_code",
-        code_verifier: verifier,
-      }).toString(),
-    });
-
-    const rsp2 = JSON.parse(rsp1);
+    const rsp2 = await requestJsonByObsidian(
+      {
+        url: `${authority}/oauth2/v2.0/token`,
+        method: "POST",
+        contentType: "application/x-www-form-urlencoded",
+        body: new URLSearchParams({
+          tenant: "consumers",
+          client_id: clientID,
+          scope: SCOPES.join(" "),
+          code: authCode,
+          redirect_uri: REDIRECT_URI,
+          grant_type: "authorization_code",
+          code_verifier: verifier,
+        }).toString(),
+      },
+      true
+    );
     // console.info(rsp2);
 
     if (rsp2.error !== undefined) {
@@ -161,20 +201,21 @@ export const sendRefreshTokenReq = async (
 ) => {
   // also use Obsidian request to bypass CORS issue.
   try {
-    const rsp1 = await request({
-      url: `${authority}/oauth2/v2.0/token`,
-      method: "POST",
-      contentType: "application/x-www-form-urlencoded",
-      body: new URLSearchParams({
-        tenant: "consumers",
-        client_id: clientID,
-        scope: SCOPES.join(" "),
-        refresh_token: refreshToken,
-        grant_type: "refresh_token",
-      }).toString(),
-    });
-
-    const rsp2 = JSON.parse(rsp1);
+    const rsp2 = await requestJsonByObsidian(
+      {
+        url: `${authority}/oauth2/v2.0/token`,
+        method: "POST",
+        contentType: "application/x-www-form-urlencoded",
+        body: new URLSearchParams({
+          tenant: "consumers",
+          client_id: clientID,
+          scope: SCOPES.join(" "),
+          refresh_token: refreshToken,
+          grant_type: "refresh_token",
+        }).toString(),
+      },
+      true
+    );
     // console.info(rsp2);
 
     if (rsp2.error !== undefined) {
@@ -467,49 +508,43 @@ export class FakeFsOnedriveFull extends FakeFs {
   async _getJson(pathFragOrig: string) {
     const theUrl = this._buildUrl(pathFragOrig);
     console.debug(`getJson, theUrl=${theUrl}`);
-    return JSON.parse(
-      await request({
-        url: theUrl,
-        method: "GET",
-        contentType: "application/json",
-        headers: {
-          Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
-          "Cache-Control": "no-cache",
-        },
-      })
-    );
+    return await requestJsonByObsidian({
+      url: theUrl,
+      method: "GET",
+      contentType: "application/json",
+      headers: {
+        Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
+        "Cache-Control": "no-cache",
+      },
+    });
   }
 
   async _postJson(pathFragOrig: string, payload: any) {
     const theUrl = this._buildUrl(pathFragOrig);
     console.debug(`postJson, theUrl=${theUrl}`);
-    return JSON.parse(
-      await request({
-        url: theUrl,
-        method: "POST",
-        contentType: "application/json",
-        body: JSON.stringify(payload),
-        headers: {
-          Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
-        },
-      })
-    );
+    return await requestJsonByObsidian({
+      url: theUrl,
+      method: "POST",
+      contentType: "application/json",
+      body: JSON.stringify(payload),
+      headers: {
+        Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
+      },
+    });
   }
 
   async _patchJson(pathFragOrig: string, payload: any) {
     const theUrl = this._buildUrl(pathFragOrig);
     console.debug(`patchJson, theUrl=${theUrl}`);
-    return JSON.parse(
-      await request({
-        url: theUrl,
-        method: "PATCH",
-        contentType: "application/json",
-        body: JSON.stringify(payload),
-        headers: {
-          Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
-        },
-      })
-    );
+    return await requestJsonByObsidian({
+      url: theUrl,
+      method: "PATCH",
+      contentType: "application/json",
+      body: JSON.stringify(payload),
+      headers: {
+        Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
+      },
+    });
   }
 
   async _deleteJson(pathFragOrig: string) {

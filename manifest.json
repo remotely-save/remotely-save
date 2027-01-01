@@ -2,7 +2,7 @@
   "id": "remotely-save",
   "name": "Remotely Save",
   "version": "0.5.25",
-  "minAppVersion": "0.13.21",
+  "minAppVersion": "1.8.7",
   "description": "Yet another unofficial plugin allowing users to synchronize notes between local device and the cloud service.",
   "author": "fyears",
   "authorUrl": "https://github.com/fyears",
