@@ -53,8 +53,7 @@ if (VALID_REQURL) {
       delete transformedHeaders["host"];
       delete transformedHeaders["content-length"];
 
-      const reqContentType =
-        transformedHeaders["accept"] ?? transformedHeaders["content-type"];
+      const reqContentType = transformedHeaders["content-type"];
 
       const retractedHeaders = { ...transformedHeaders };
       if (retractedHeaders.hasOwnProperty("authorization")) {

@@ -256,6 +256,7 @@ const getS3Client = (s3Config: S3Config) => {
   s3Client.middlewareStack.add(
     (next, context) => (args) => {
       (args.request as any).headers["cache-control"] = "no-cache";
+      (args.request as any).headers["accept-encoding"] = "identity";
       return next(args);
     },
     {
@@ -349,7 +350,8 @@ const fromS3HeadObjectToEntity = (
   fileOrFolderPathWithRemotePrefix: string,
   x: HeadObjectCommandOutput,
   remotePrefix: string,
-  useAccurateMTime: boolean
+  useAccurateMTime: boolean,
+  fallbackSize?: number
 ) => {
   // console.debug(`fromS3HeadObjectToEntity: ${fileOrFolderPathWithRemotePrefix}: ${JSON.stringify(x,null,2)}`);
   // S3 officially only supports seconds precision!!!!!
@@ -387,13 +389,14 @@ const fromS3HeadObjectToEntity = (
     remotePrefix
   );
   // console.debug(`fromS3HeadObjectToEntity, key=${key} after removing prefix`);
+  const resolvedSize = x.ContentLength ?? fallbackSize;
   return {
     key: key,
     keyRaw: key,
     mtimeSvr: mtimeSvr,
     mtimeCli: mtimeCli,
-    sizeRaw: x.ContentLength,
-    size: x.ContentLength,
+    sizeRaw: resolvedSize,
+    size: resolvedSize,
     etag: x.ETag,
     synthesizedFolder: false,
   } as Entity;
@@ -579,7 +582,7 @@ export class FakeFsS3 extends FakeFs {
    * the input key contains basedir (prefix),
    * but the result doesn't contain it.
    */
-  async _statFromRoot(key: string): Promise<Entity> {
+  async _statFromRoot(key: string, fallbackSize?: number): Promise<Entity> {
     if (
       this.s3Config.remotePrefix !== undefined &&
       this.s3Config.remotePrefix !== "" &&
@@ -598,7 +601,8 @@ export class FakeFsS3 extends FakeFs {
       key,
       res,
       this.s3Config.remotePrefix ?? "",
-      this.s3Config.useAccurateMTime ?? false
+      this.s3Config.useAccurateMTime ?? false,
+      fallbackSize
     );
   }
 
@@ -658,7 +662,7 @@ export class FakeFsS3 extends FakeFs {
       p["Metadata"] = metadata;
     }
     await this.s3Client.send(new PutObjectCommand(p));
-    return await this._statFromRoot(key);
+    return await this._statFromRoot(key, 0);
   }
 
   async writeFile(
@@ -727,7 +731,7 @@ export class FakeFsS3 extends FakeFs {
     });
     await upload.done();
 
-    return await this._statFromRoot(key);
+    return await this._statFromRoot(key, body.byteLength);
   }
 
   async readFile(key: string): Promise<ArrayBuffer> {

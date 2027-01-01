@@ -371,7 +371,9 @@ export async function tryDuplicateFile(
   if (
     localSize !== undefined &&
     remoteSize !== undefined &&
-    localSize.sizeRaw === remoteSize.sizeRaw
+    (remoteSize.size === undefined ||
+      localSize.size === remoteSize.size ||
+      localSize.sizeRaw === remoteSize.sizeRaw)
   ) {
     return await tryDuplicateFileForSameSizes(
       key,

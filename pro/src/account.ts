@@ -232,21 +232,32 @@ export const checkProRunnableAndFixInplace = async (
     throw Error(`you need to "connect" to your account to use PRO features`);
   }
 
-  // every features should have at most 40 days expiration dates
-  // and if the time has expired, we also check
-  const msIn40Days = 1000 * 60 * 60 * 24 * 40;
+  // Allow up to 400 days of cached entitlement validity (covers 6-month / 1-year
+  // beta extensions and annual plans) before forcing a background refresh.
+  const msIn400Days = 1000 * 60 * 60 * 24 * 400;
   for (const f of config.pro.enabledProFeatures) {
-    const tooFarInTheFuture = f.expireAtTimeMs >= Date.now() + msIn40Days;
-    const alreadyExpired = f.expireAtTimeMs <= Date.now();
+    const expireMs = Number(f.expireAtTimeMs);
+    const tooFarInTheFuture = expireMs >= Date.now() + msIn400Days;
+    const alreadyExpired = expireMs <= Date.now();
     if (tooFarInTheFuture || alreadyExpired) {
       console.info(
-        `the pro feature is too far in the future and has expired, check again.`
+        `pro feature cache needs refresh (alreadyExpired=${alreadyExpired}, tooFarInTheFuture=${tooFarInTheFuture}).`
       );
-      await getAndSaveProFeatures(
-        config.pro,
-        pluginVersion,
-        saveUpdatedConfigFunc
-      );
+      try {
+        await getAndSaveProFeatures(
+          config.pro,
+          pluginVersion,
+          saveUpdatedConfigFunc
+        );
+      } catch (err) {
+        if (alreadyExpired) {
+          throw err;
+        }
+        console.warn(
+          "Failed to refresh PRO feature list online, falling back to unexpired local cache:",
+          err
+        );
+      }
       break;
     }
   }

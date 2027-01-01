@@ -61,9 +61,16 @@ const getBlobPath = (fileOrFolderPath: string, remotePrefix: string) => {
   return `${remotePrefix}${fileOrFolderPath}`;
 };
 
+interface BlobPropsLike {
+  lastModified?: Date;
+  contentLength?: number;
+  contentMD5?: Uint8Array;
+  metadata?: Record<string, string>;
+}
+
 const fromBlobPropsToEntity = (
   name: string,
-  props: BlobGetPropertiesResponse,
+  props: BlobGetPropertiesResponse | BlobPropsLike,
   remotePrefix: string
 ): Entity => {
   const key = getNormPath(name, remotePrefix);
@@ -130,14 +137,16 @@ export class FakeFsAzureBlobStorage extends FakeFs {
       prefix: this.remotePrefix,
       includeMetadata: true,
     })) {
-      const blockBlobClient = this.containerClient.getBlockBlobClient(
-        blob.name
+      const entity = fromBlobPropsToEntity(
+        blob.name,
+        {
+          lastModified: blob.properties.lastModified,
+          contentLength: blob.properties.contentLength,
+          contentMD5: blob.properties.contentMD5,
+          metadata: blob.metadata,
+        },
+        this.remotePrefix
       );
-      const props = await blockBlobClient.getProperties();
-
-      // console.debug(blob.name)
-
-      const entity = fromBlobPropsToEntity(blob.name, props, this.remotePrefix);
       entities.push(entity);
 
       // so we need to fake the folders
@@ -181,12 +190,16 @@ export class FakeFsAzureBlobStorage extends FakeFs {
       if (blob.kind === "prefix") {
         continue;
       }
-      const blockBlobClient = this.containerClient.getBlockBlobClient(
-        blob.name
+      const entity = fromBlobPropsToEntity(
+        blob.name,
+        {
+          lastModified: blob.properties.lastModified,
+          contentLength: blob.properties.contentLength,
+          contentMD5: blob.properties.contentMD5,
+          metadata: blob.metadata,
+        },
+        this.remotePrefix
       );
-      const props = await blockBlobClient.getProperties();
-
-      const entity = fromBlobPropsToEntity(blob.name, props, this.remotePrefix);
       entities.push(entity);
     }
     return entities;
