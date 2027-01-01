@@ -2472,6 +2472,10 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
         .addOption("keep_newer", t("settings_conflictaction_keep_newer"))
         .addOption("keep_larger", t("settings_conflictaction_keep_larger"))
         .addOption(
+          "keep_all_versions",
+          t("settings_conflictaction_keep_all_versions")
+        )
+        .addOption(
           "smart_conflict",
           t("settings_conflictaction_smart_conflict")
         )

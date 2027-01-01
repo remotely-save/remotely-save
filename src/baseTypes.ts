@@ -233,6 +233,7 @@ export type EmptyFolderCleanType = "skip" | "clean_both";
 export type ConflictActionType =
   | "keep_newer"
   | "keep_larger"
+  | "keep_all_versions"
   | "smart_conflict";
 
 export type DecisionTypeForMixedEntity =
@@ -249,10 +250,12 @@ export type DecisionTypeForMixedEntity =
   | "conflict_created_then_keep_local"
   | "conflict_created_then_keep_remote"
   | "conflict_created_then_smart_conflict"
+  | "conflict_created_then_keep_all"
   | "conflict_created_then_do_nothing"
   | "conflict_modified_then_keep_local"
   | "conflict_modified_then_keep_remote"
   | "conflict_modified_then_smart_conflict"
+  | "conflict_modified_then_keep_all"
   | "folder_existed_both_then_do_nothing"
   | "folder_existed_local_then_also_create_remote"
   | "folder_existed_remote_then_also_create_local"
