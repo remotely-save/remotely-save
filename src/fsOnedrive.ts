@@ -618,17 +618,52 @@ export class FakeFsOnedrive extends FakeFs {
           .length > 0;
       if (!this.vaultFolderExists) {
         console.info(`remote does not have folder /${this.remoteBaseDir}`);
-        await this._postJson("/drive/special/approot/children", {
-          name: `${this.remoteBaseDir}`,
-          folder: {},
-          "@microsoft.graph.conflictBehavior": "replace",
-        });
+        await this._createVaultFolder();
         console.info(`remote folder /${this.remoteBaseDir} created`);
         this.vaultFolderExists = true;
       } else {
         // console.info(`remote folder /${this.remoteBaseDir} exists`);
       }
     }
+  }
+
+  /**
+   * Create the remote folder for this vault under the app folder.
+   *
+   * `POST /drive/special/approot/children` can be rejected by Graph with
+   * 400 invalidRequest (observed on some accounts), so create the folder
+   * through the approot driveItem id first, and only fall back to the
+   * special path when the id is unavailable.
+   */
+  async _createVaultFolder() {
+    const name = `${this.remoteBaseDir}`;
+    let appRootId = "";
+    try {
+      const appRoot: any = await this._getJson(
+        "/drive/special/approot?$select=id,name,folder"
+      );
+      appRootId = `${appRoot?.id ?? ""}`;
+    } catch (e) {
+      console.debug(`cannot get the approot id: ${e}`);
+    }
+
+    if (appRootId !== "") {
+      try {
+        await this._postJson(
+          `https://graph.microsoft.com/v1.0/drive/items/${appRootId}/children`,
+          { name: name, folder: {} }
+        );
+        return;
+      } catch (e) {
+        console.debug(`cannot create the folder via the approot id: ${e}`);
+      }
+    }
+
+    await this._postJson("/drive/special/approot/children", {
+      name: name,
+      folder: {},
+      "@microsoft.graph.conflictBehavior": "replace",
+    });
   }
 
   _buildUrl(pathFragOrig: string) {

@@ -745,13 +745,28 @@ export default class RemotelySavePlugin extends Plugin {
             () => self.saveSettings()
           );
 
+
           const client = getClient(
             this.settings,
             this.app.vault.getName(),
             () => self.saveSettings()
           );
-          this.settings.onedrive.username = await client.getUserDisplayName();
+          let usernameError: any = undefined;
+          try {
+            this.settings.onedrive.username = await client.getUserDisplayName();
+          } catch (e) {
+            // the token is already saved, so a failure here must not abort the auth flow
+            usernameError = e;
+          }
           await this.saveSettings();
+          if (usernameError !== undefined) {
+            // the auth itself succeeded, only the display name lookup failed
+            new Notice(
+              t("protocol_onedrive_connect_no_username", {
+                error: `${usernameError}`,
+              })
+            );
+          }
 
           this.oauth2Info.verifier = ""; // reset it
           this.oauth2Info.helperModal?.close(); // close it
