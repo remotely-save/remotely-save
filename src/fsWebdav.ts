@@ -16,7 +16,12 @@ import type {
 import type { Entity, WebdavConfig } from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
 import { FakeFs } from "./fsAll";
-import { bufferToArrayBuffer, delay, splitFileSizeToChunkRanges } from "./misc";
+import {
+  bufferToArrayBuffer,
+  delay,
+  splitFileSizeToChunkRanges,
+  withRetryOn429,
+} from "./misc";
 
 /**
  * https://stackoverflow.com/questions/32850898/how-to-check-if-a-string-has-any-non-iso-8859-1-characters-with-javascript
@@ -287,17 +292,12 @@ export class FakeFsWebdav extends FakeFs {
 
   private initialization?: Promise<void>;
 
-  private async withRetry<T>(fn: () => Promise<T>, retries = 5, delay = 1000): Promise<T> {
-    try {
-      return await fn();
-    } catch (error: any) {
-      if (error.status === 429 && retries > 0) {
-        console.warn(`Rate limit exceeded, retrying in ${delay}ms...`);
-        await new Promise(resolve => setTimeout(resolve, delay));
-        return this.withRetry(fn, retries - 1, Math.min(delay * 2, 30000));
-      }
-      throw error;
-    }
+  private async withRetry<T>(
+    fn: () => Promise<T>,
+    retries = 5,
+    initialDelay = 1000
+  ): Promise<T> {
+    return await withRetryOn429(fn, retries, initialDelay, 30000);
   }
 
   async _init() {
@@ -355,13 +355,18 @@ export class FakeFsWebdav extends FakeFs {
     if (this.vaultFolderExists) {
       // pass
     } else {
-      const res = await this.client.exists(`/${this.remoteBaseDir}/`);
+      const res = await this.withRetry(
+        async () => await this.client.exists(`/${this.remoteBaseDir}/`)
+      );
       if (res) {
         // console.info("remote vault folder exits!");
         this.vaultFolderExists = true;
       } else {
         console.info("remote vault folder not exists, creating");
-        await this.client.createDirectory(`/${this.remoteBaseDir}/`);
+        await this.withRetry(
+          async () =>
+            await this.client.createDirectory(`/${this.remoteBaseDir}/`)
+        );
         console.info("remote vault folder created!");
         this.vaultFolderExists = true;
       }
@@ -411,8 +416,9 @@ export class FakeFsWebdav extends FakeFs {
   };
 
   async _checkPartialSupport() {
-    const compliance = await this.client.getDAVCompliance(
-      `/${this.remoteBaseDir}/`
+    const compliance = await this.withRetry(
+      async () =>
+        await this.client.getDAVCompliance(`/${this.remoteBaseDir}/`)
     );
 
     for (const c of compliance.compliance) {
@@ -985,9 +991,7 @@ export class FakeFsWebdav extends FakeFs {
 
     try {
       await this._init();
-      const results = await this.withRetry(async () => {
-        return await this._statFromRoot(`/${this.remoteBaseDir}/`);
-      });
+      const results = await this._statFromRoot(`/${this.remoteBaseDir}/`);
       if (results === undefined) {
         throw Error("cannot stat root vault folder!");
       }

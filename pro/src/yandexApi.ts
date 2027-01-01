@@ -133,7 +133,15 @@ export class YandexApi {
         return r;
       }
     } else {
-      throw Error(JSON.stringify((await r.json()) as ErrorResponse));
+      let errMsg = `Yandex API request failed with status=${r.status}`;
+      try {
+        errMsg = JSON.stringify((await r.json()) as ErrorResponse);
+      } catch {
+        // body might not be valid JSON on gateway/rate-limit errors
+      }
+      const err = Error(errMsg) as Error & { status?: number };
+      err.status = r.status;
+      throw err;
     }
   }
 
@@ -241,7 +249,11 @@ export class YandexApi {
     if (rsp.status === 200 || rsp.status === 201 || rsp.status === 202) {
       return true;
     } else {
-      throw Error(`upload failed. status=${rsp.status}, link=${link.href}`);
+      const err = Error(
+        `upload failed. status=${rsp.status}, link=${link.href}`
+      ) as Error & { status?: number };
+      err.status = rsp.status;
+      throw err;
     }
   }
 
@@ -270,7 +282,11 @@ export class YandexApi {
     if (rsp.status === 200 || rsp.status === 201 || rsp.status === 202) {
       return await rsp.arrayBuffer();
     } else {
-      throw Error(`download failed. status=${rsp.status}, link=${link.href}`);
+      const err = Error(
+        `download failed. status=${rsp.status}, link=${link.href}`
+      ) as Error & { status?: number };
+      err.status = rsp.status;
+      throw err;
     }
   }
 
@@ -292,7 +308,11 @@ export class YandexApi {
     if (rsp.status === 202) {
       return (await rsp.json()) as Link;
     }
-    throw Error(`do not know how to deal with delete response ${rsp}`);
+    const err = Error(
+      `do not know how to deal with delete response ${rsp}`
+    ) as Error & { status?: number };
+    err.status = rsp.status;
+    throw err;
   }
 
   async diskResourcesPut(path: string, fields?: string[]) {

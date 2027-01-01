@@ -849,3 +849,29 @@ export const checkValidName = (x: string) => {
     result: true,
   };
 };
+
+export async function withRetryOn429<T>(
+  fn: () => Promise<T>,
+  retries = 5,
+  initialDelayMs = 1000,
+  maxDelayMs = 30000,
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms))
+): Promise<T> {
+  let attemptDelay = initialDelayMs;
+  let remaining = retries;
+  while (true) {
+    try {
+      return await fn();
+    } catch (error: any) {
+      if (error?.status === 429 && remaining > 0) {
+        console.warn(`Rate limit exceeded, retrying in ${attemptDelay}ms...`);
+        await sleep(attemptDelay);
+        remaining -= 1;
+        attemptDelay = Math.min(attemptDelay * 2, maxDelayMs);
+        continue;
+      }
+      throw error;
+    }
+  }
+}

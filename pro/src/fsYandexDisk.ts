@@ -2,7 +2,7 @@ import { nanoid } from "nanoid";
 import PQueue from "p-queue";
 import type { Entity } from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
-import { unixTimeToStr } from "../../src/misc";
+import { unixTimeToStr, withRetryOn429 } from "../../src/misc";
 import {
   COMMAND_CALLBACK_YANDEXDISK,
   YANDEXDISK_CLIENT_ID,
@@ -529,16 +529,11 @@ export class FakeFsYandexDisk extends FakeFs {
     return true;
   }
 
-  private async withRetry<T>(fn: () => Promise<T>, retries = MAX_RETRIES, delay = INITIAL_RETRY_DELAY): Promise<T> {
-    try {
-      return await fn();
-    } catch (error: any) {
-      if (error.status === 429 && retries > 0) {
-        console.warn(`Rate limit exceeded, retrying in ${delay}ms...`);
-        await new Promise(resolve => setTimeout(resolve, delay));
-        return this.withRetry(fn, retries - 1, Math.min(delay * 2, MAX_RETRY_DELAY));
-      }
-      throw error;
-    }
+  private async withRetry<T>(
+    fn: () => Promise<T>,
+    retries = MAX_RETRIES,
+    delay = INITIAL_RETRY_DELAY
+  ): Promise<T> {
+    return await withRetryOn429(fn, retries, delay, MAX_RETRY_DELAY);
   }
 }
