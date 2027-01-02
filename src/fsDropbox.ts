@@ -20,7 +20,6 @@ import {
   delay,
   getFolderLevels,
   getParentFolder,
-  hasEmojiInText,
   headersToRecord,
 } from "./misc";
 
@@ -439,12 +438,6 @@ export class FakeFsDropbox extends FakeFs {
       if (!this.vaultFolderExists) {
         console.info(`remote does not have folder /${this.remoteBaseDir}`);
 
-        if (hasEmojiInText(`/${this.remoteBaseDir}`)) {
-          throw new Error(
-            `/${this.remoteBaseDir}: Error: Dropbox does not support emoji in folder names.`
-          );
-        }
-
         await this.dropbox.filesCreateFolderV2({
           path: `/${this.remoteBaseDir}`,
         });
@@ -567,11 +560,6 @@ export class FakeFsDropbox extends FakeFs {
     mtime?: number,
     ctime?: number
   ): Promise<Entity> {
-    if (hasEmojiInText(key)) {
-      throw new Error(
-        `${key}: Error: Dropbox does not support emoji in file / folder names.`
-      );
-    }
     if (this.foldersCreatedBefore?.has(key)) {
       // created, pass
     } else {
@@ -629,12 +617,6 @@ export class FakeFsDropbox extends FakeFs {
     ctime: number,
     origKey: string
   ): Promise<Entity> {
-    if (hasEmojiInText(origKey)) {
-      throw new Error(
-        `${origKey}: Error: Dropbox does not support emoji in file / folder names.`
-      );
-    }
-
     const mtimeFixed = Math.floor(mtime / 1000.0) * 1000;
     const ctimeFixed = Math.floor(ctime / 1000.0) * 1000;
     const mtimeStr = new Date(mtimeFixed)
@@ -700,12 +682,6 @@ export class FakeFsDropbox extends FakeFs {
     mtime: number,
     origKey: string
   ): Promise<Entity> {
-    if (hasEmojiInText(origKey)) {
-      throw new Error(
-        `${origKey}: Error: Dropbox does not support emoji in file / folder names.`
-      );
-    }
-
     const mtimeFixed = Math.floor(mtime / 1000.0) * 1000;
     const mtimeStr = new Date(mtimeFixed)
       .toISOString()
