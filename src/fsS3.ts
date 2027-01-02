@@ -221,6 +221,7 @@ export const DEFAULT_S3_CONFIG: S3Config = {
   s3Region: "",
   s3AccessKeyID: "",
   s3SecretAccessKey: "",
+  s3SessionToken: "",
   s3BucketName: "",
   bypassCorsLocally: true,
   partsConcurrency: 20,
@@ -260,11 +261,28 @@ const getObjectBodyToArrayBuffer = async (
   }
 };
 
+export const buildS3Credentials = (s3Config: S3Config) => {
+  const sessionToken = s3Config.s3SessionToken?.trim();
+  if (sessionToken !== undefined && sessionToken !== "") {
+    return {
+      accessKeyId: s3Config.s3AccessKeyID,
+      secretAccessKey: s3Config.s3SecretAccessKey,
+      sessionToken,
+    };
+  }
+  return {
+    accessKeyId: s3Config.s3AccessKeyID,
+    secretAccessKey: s3Config.s3SecretAccessKey,
+  };
+};
+
 const getS3Client = (s3Config: S3Config) => {
   let endpoint = s3Config.s3Endpoint;
   if (!(endpoint.startsWith("http://") || endpoint.startsWith("https://"))) {
     endpoint = `https://${endpoint}`;
   }
+
+  const credentials = buildS3Credentials(s3Config);
 
   let s3Client: S3Client;
   if (VALID_REQURL && s3Config.bypassCorsLocally) {
@@ -274,10 +292,7 @@ const getS3Client = (s3Config: S3Config) => {
       forcePathStyle: s3Config.forcePathStyle,
       requestChecksumCalculation: "WHEN_REQUIRED",
       responseChecksumValidation: "WHEN_REQUIRED",
-      credentials: {
-        accessKeyId: s3Config.s3AccessKeyID,
-        secretAccessKey: s3Config.s3SecretAccessKey,
-      },
+      credentials,
       requestHandler: new ObsHttpHandler(
         undefined,
         s3Config.reverseProxyNoSignUrl
@@ -290,10 +305,7 @@ const getS3Client = (s3Config: S3Config) => {
       forcePathStyle: s3Config.forcePathStyle,
       requestChecksumCalculation: "WHEN_REQUIRED",
       responseChecksumValidation: "WHEN_REQUIRED",
-      credentials: {
-        accessKeyId: s3Config.s3AccessKeyID,
-        secretAccessKey: s3Config.s3SecretAccessKey,
-      },
+      credentials,
     });
   }
 

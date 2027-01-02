@@ -979,6 +979,20 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
       });
 
     new Setting(s3Div)
+      .setName(t("settings_s3_sessiontoken"))
+      .setDesc(t("settings_s3_sessiontoken_desc"))
+      .addText((text) => {
+        wrapTextWithPasswordHide(text);
+        text
+          .setPlaceholder("")
+          .setValue(`${this.plugin.settings.s3.s3SessionToken ?? ""}`)
+          .onChange(async (value) => {
+            this.plugin.settings.s3.s3SessionToken = value.trim();
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(s3Div)
       .setName(t("settings_s3_bucketname"))
       .setDesc(t("settings_s3_bucketname"))
       .addText((text) =>

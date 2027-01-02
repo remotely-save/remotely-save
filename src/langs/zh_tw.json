@@ -187,6 +187,8 @@
   "settings_s3_accesskeyid_desc": "Access key ID。注意：access key ID 和其它資訊都會在本地儲存。",
   "settings_s3_secretaccesskey": "Secret Access Key",
   "settings_s3_secretaccesskey_desc": "Secret access key。注意：secret access key 和其它資訊都會在本地儲存。",
+  "settings_s3_sessiontoken": "Session Token（可選）",
+  "settings_s3_sessiontoken_desc": "可選的 AWS STS 臨時工作階段憑證（Session Token）。如果您使用的是長期有效的 Access Key ID 和 Secret Access Key，請留空。",
   "settings_s3_bucketname": "儲存桶（Bucket）的名字",
   "settings_s3_bypasscorslocally": "本地繞過 CORS 問題",
   "settings_s3_bypasscorslocally_desc": "對於 Obsidian 新版本（桌面版>=0.13.25 或 iOS>=1.1.1 或 Android>=1.2.1），本外掛可以跳過伺服器設定 CORS 的步驟。如果您遇到任意問題，可以關閉此設定，並在服務端設定 CORS（允許來自 app://obsidian.md 和 capacitor://localhost 和 http://localhost 的請求且增加 ETag 到暴露 headers 裡）。",

@@ -189,6 +189,8 @@
   "settings_s3_accesskeyid_desc": "Access key ID. Attention: Access key ID and other info are saved locally.",
   "settings_s3_secretaccesskey": "Secret Access Key",
   "settings_s3_secretaccesskey_desc": "Secret access key. Attention: Secret access key and other info are saved locally.",
+  "settings_s3_sessiontoken": "Session Token (optional)",
+  "settings_s3_sessiontoken_desc": "Optional AWS STS temporary session token. Leave blank when using permanent Access Key ID and Secret Access Key credentials.",
   "settings_s3_bucketname": "Bucket Name",
   "settings_s3_bypasscorslocally": "Bypass CORS Issue Locally",
   "settings_s3_bypasscorslocally_desc": "The plugin allows skipping server CORS config in new version of Obsidian ( desktop>=0.13.25 or iOS>=1.1.1 or Android>=1.2.1). If you encounter any issues, please disable this setting and config CORS on servers (allowing requests from app://obsidian.md and capacitor://localhost and http://localhost and add ETag into exposed headers).",
