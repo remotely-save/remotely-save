@@ -1,3 +1,8 @@
+import {
+  BlobServiceClient,
+  ContainerSASPermissions,
+  StorageSharedKeyCredential,
+} from "@azure/storage-blob";
 import { strict as assert } from "assert";
 import { execFileSync, spawn } from "child_process";
 import crypto from "crypto";
@@ -9,6 +14,11 @@ import path from "path";
 export const VERSITYGW_VERSION = "1.12.0";
 export const DUFS_VERSION = "0.49.0";
 export const RCLONE_VERSION = "1.76.1";
+export const AZURITE_VERSION = process.env.RS_AZURITE_VER || "3.38.0";
+
+export const AZURITE_DEFAULT_ACCOUNT = "devstoreaccount1";
+export const AZURITE_DEFAULT_KEY =
+  "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
 
 export function getE2ETmpRoot() {
   if (process.env.RS_E2E_TMPDIR) {
@@ -109,24 +119,60 @@ export function ensureE2EBinaries() {
     fs.rmSync(zipPath, { force: true });
   }
 
+  const azuritePkgDir = path.join(binDir, "azurite-pkg");
+  const azuriteBin = path.join(
+    azuritePkgDir,
+    "node_modules",
+    ".bin",
+    "azurite-blob"
+  );
+  if (!fs.existsSync(azuriteBin)) {
+    console.log(`[e2e-bins] Installing Azurite v${AZURITE_VERSION}...`);
+    fs.mkdirSync(azuritePkgDir, { recursive: true });
+    execFileSync(
+      "npm",
+      [
+        "install",
+        "--prefix",
+        azuritePkgDir,
+        "--no-save",
+        "--no-audit",
+        "--no-fund",
+        `azurite@${AZURITE_VERSION}`,
+      ],
+      { stdio: "inherit" }
+    );
+  }
+
   const redisServerBin =
     process.env.REDIS_SERVER_BIN ||
     findInPath("redis-server") ||
     findInPath("valkey-server");
   const webdisBin = process.env.WEBDIS_BIN || findInPath("webdis");
+  const apache2Bin =
+    process.env.APACHE2_BIN ||
+    findInPath("apache2") ||
+    findInPath("httpd") ||
+    (fs.existsSync("/usr/sbin/apache2") ? "/usr/sbin/apache2" : null);
 
   assert.ok(
     redisServerBin,
     "Missing redis-server (or valkey-server) binary in PATH for Webdis E2E"
   );
   assert.ok(webdisBin, "Missing webdis binary in PATH for Webdis E2E");
+  assert.ok(
+    apache2Bin,
+    "Missing apache2 (or httpd) binary for Apache Digest WebDAV E2E"
+  );
 
   return {
     versitygwBin,
     dufsBin,
     rcloneBin,
+    azuriteBin,
     redisServerBin,
     webdisBin,
+    apache2Bin,
   };
 }
 
@@ -578,6 +624,273 @@ export async function startWebdisServer({
   };
 }
 
+function chmodRecursiveWorldWritable(targetDir) {
+  if (!fs.existsSync(targetDir)) return;
+  try {
+    fs.chmodSync(targetDir, 0o777);
+  } catch {
+    // ignore
+  }
+  for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+    const full = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      chmodRecursiveWorldWritable(full);
+    } else {
+      try {
+        fs.chmodSync(full, 0o666);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Starts a real open-source Apache HTTP Server 2.4 (`mod_dav` + `mod_dav_fs` + `mod_auth_digest`)
+ * enforcing RFC 2617 / 7616 HTTP Digest Authentication and advertising Apache partial-PUT
+ * (`<http://apache.org/dav/propset/fs/1>`).
+ */
+export async function startApacheDigestWebdavServer({
+  apache2Bin,
+  username = "rs-digest-user",
+  password = "P@ss$w0rd!§é2027",
+  realm = "RemotelySaveApacheDigestE2E",
+  pathPrefix = "",
+} = {}) {
+  const port = await getFreePort();
+  const workDir = fs.mkdtempSync(
+    path.join(getE2ETmpRoot(), "rs-apache-digest-")
+  );
+  const docRoot = path.join(workDir, "docroot");
+  const varDir = path.join(workDir, "var");
+  const cleanPrefix = pathPrefix.replace(/^\/+|\/+$/g, "");
+  const effectiveRootDir =
+    cleanPrefix === "" ? docRoot : path.join(docRoot, cleanPrefix);
+  fs.mkdirSync(effectiveRootDir, { recursive: true });
+  fs.mkdirSync(varDir, { recursive: true });
+  chmodRecursiveWorldWritable(workDir);
+
+  const mimeTypesPath = path.join(workDir, "mime.types");
+  fs.writeFileSync(
+    mimeTypesPath,
+    "text/markdown md markdown\napplication/octet-stream bin dat\n",
+    "utf8"
+  );
+
+  const digestUsersPath = path.join(workDir, "htdigest.users");
+  const ha1 = crypto
+    .createHash("md5")
+    .update(`${username}:${realm}:${password}`, "utf8")
+    .digest("hex");
+  fs.writeFileSync(digestUsersPath, `${username}:${realm}:${ha1}\n`, "utf8");
+  fs.chmodSync(digestUsersPath, 0o644);
+
+  const modDirCandidates = [
+    "/usr/lib/apache2/modules",
+    "/usr/lib64/httpd/modules",
+    "/usr/libexec/apache2",
+  ];
+  const modDir =
+    modDirCandidates.find((d) => fs.existsSync(path.join(d, "mod_dav.so"))) ||
+    "/usr/lib/apache2/modules";
+  const maybeLoad = (modName, soFile) =>
+    fs.existsSync(path.join(modDir, soFile))
+      ? `LoadModule ${modName} "${path.join(modDir, soFile)}"`
+      : "";
+
+  const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  const errorLogPath = path.join(varDir, "error.log");
+  const confPath = path.join(workDir, "httpd.conf");
+  const conf = [
+    `ServerRoot "${workDir}"`,
+    `DefaultRuntimeDir "${varDir}"`,
+    `PidFile "${varDir}/httpd.pid"`,
+    `ServerName 127.0.0.1`,
+    `Listen 127.0.0.1:${port}`,
+    isRoot ? "User www-data\nGroup www-data" : "",
+    maybeLoad("mpm_event_module", "mod_mpm_event.so"),
+    maybeLoad("unixd_module", "mod_unixd.so"),
+    maybeLoad("authn_core_module", "mod_authn_core.so"),
+    maybeLoad("authn_file_module", "mod_authn_file.so"),
+    maybeLoad("authz_core_module", "mod_authz_core.so"),
+    maybeLoad("authz_user_module", "mod_authz_user.so"),
+    maybeLoad("auth_digest_module", "mod_auth_digest.so"),
+    maybeLoad("dav_module", "mod_dav.so"),
+    maybeLoad("dav_fs_module", "mod_dav_fs.so"),
+    maybeLoad("headers_module", "mod_headers.so"),
+    maybeLoad("mime_module", "mod_mime.so"),
+    maybeLoad("alias_module", "mod_alias.so"),
+    maybeLoad("setenvif_module", "mod_setenvif.so"),
+    `TypesConfig "${mimeTypesPath}"`,
+    `ErrorLog "${errorLogPath}"`,
+    `LogLevel warn`,
+    `DavLockDB "${varDir}/DavLock"`,
+    `DocumentRoot "${docRoot}"`,
+    `<Directory "${docRoot}">`,
+    `  Dav On`,
+    `  Options None`,
+    `  AllowOverride None`,
+    `  AuthType Digest`,
+    `  AuthName "${realm}"`,
+    `  AuthDigestProvider file`,
+    `  AuthUserFile "${digestUsersPath}"`,
+    `  Require valid-user`,
+    `</Directory>`,
+    "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  fs.writeFileSync(confPath, conf, "utf8");
+
+  const proc = spawn(apache2Bin, ["-DFOREGROUND", "-f", confPath], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderrTail = "";
+  proc.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + String(chunk)).slice(-4000);
+  });
+
+  try {
+    await waitForTcpPort(port, 15000);
+  } catch (err) {
+    await stopProcess(proc);
+    const errLog = fs.existsSync(errorLogPath)
+      ? fs.readFileSync(errorLogPath, "utf8")
+      : "";
+    throw new Error(
+      `Apache Digest WebDAV failed to start: ${err.message}\n${stderrTail}\n${errLog}`
+    );
+  }
+
+  const address =
+    cleanPrefix === ""
+      ? `http://127.0.0.1:${port}`
+      : `http://127.0.0.1:${port}/${cleanPrefix}`;
+
+  return {
+    address,
+    origin: `http://127.0.0.1:${port}`,
+    port,
+    username,
+    password,
+    realm,
+    authType: "digest",
+    pathPrefix: cleanPrefix,
+    rootDir: effectiveRootDir,
+    fixPermissions() {
+      if (isRoot) {
+        chmodRecursiveWorldWritable(effectiveRootDir);
+      }
+    },
+    async close() {
+      await stopProcess(proc);
+      fs.rmSync(workDir, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * Starts Microsoft's official open-source Azurite Blob Storage server (`azurite-blob`),
+ * configures CORS for browser/Obsidian Electron renderer requests, and mints real
+ * Container SAS URLs signed with `StorageSharedKeyCredential`.
+ */
+export async function startAzuriteServer({
+  azuriteBin,
+  accountName = AZURITE_DEFAULT_ACCOUNT,
+  accountKey = AZURITE_DEFAULT_KEY,
+} = {}) {
+  const port = await getFreePort();
+  const proc = spawn(
+    azuriteBin,
+    [
+      "--silent",
+      "--inMemoryPersistence",
+      "--skipApiVersionCheck",
+      "--blobHost",
+      "127.0.0.1",
+      "--blobPort",
+      String(port),
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] }
+  );
+
+  let stderrTail = "";
+  proc.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + String(chunk)).slice(-4000);
+  });
+
+  try {
+    await waitForTcpPort(port, 15000);
+  } catch (err) {
+    await stopProcess(proc);
+    throw new Error(`Azurite failed to start: ${err.message}\n${stderrTail}`);
+  }
+
+  const endpoint = `http://127.0.0.1:${port}/${accountName}`;
+  const credential = new StorageSharedKeyCredential(accountName, accountKey);
+  const serviceClient = new BlobServiceClient(endpoint, credential);
+
+  // Enable permissive CORS so real Obsidian Desktop (Origin: app://obsidian.md) XHR/fetch succeeds
+  await serviceClient.setProperties({
+    cors: [
+      {
+        allowedOrigins: "*",
+        allowedMethods: "GET,PUT,POST,DELETE,HEAD,OPTIONS",
+        allowedHeaders: "*",
+        exposedHeaders: "*",
+        maxAgeInSeconds: 3600,
+      },
+    ],
+  });
+
+  return {
+    endpoint,
+    port,
+    accountName,
+    accountKey,
+    serviceClient,
+    async ensureContainerSasUrl(containerName) {
+      const containerClient = serviceClient.getContainerClient(containerName);
+      await containerClient.createIfNotExists();
+      const sasUrl = await containerClient.generateSasUrl({
+        permissions: ContainerSASPermissions.parse("racwdl"),
+        startsOn: new Date(Date.now() - 3600 * 1000),
+        expiresOn: new Date(Date.now() + 24 * 3600 * 1000),
+      });
+      return sasUrl;
+    },
+    async listBlobNames(containerName, prefix = "") {
+      const containerClient = serviceClient.getContainerClient(containerName);
+      const names = [];
+      for await (const b of containerClient.listBlobsFlat({ prefix })) {
+        names.push(b.name);
+      }
+      return names;
+    },
+    async writeRawBlob(containerName, blobName, content) {
+      const containerClient = serviceClient.getContainerClient(containerName);
+      const blobClient = containerClient.getBlockBlobClient(blobName);
+      const buf = Buffer.isBuffer(content)
+        ? content
+        : Buffer.from(String(content), "utf8");
+      await blobClient.uploadData(buf);
+    },
+    async readRawBlobText(containerName, blobName) {
+      const containerClient = serviceClient.getContainerClient(containerName);
+      const blobClient = containerClient.getBlockBlobClient(blobName);
+      const buf = await blobClient.downloadToBuffer();
+      return buf.toString("utf8");
+    },
+    async destroyContainer(containerName) {
+      const containerClient = serviceClient.getContainerClient(containerName);
+      await containerClient.deleteIfExists();
+    },
+    async close() {
+      await stopProcess(proc);
+    },
+  };
+}
+
 /**
  * Wrapper around the official `rclone` CLI binary for bidirectional crypt verification.
  */
@@ -690,6 +1003,33 @@ export class OfficialRcloneClient {
       cryptremote: {
         type: "crypt",
         remote: cipherDir,
+        filename_encryption: "standard",
+        directory_name_encryption: "true",
+        filename_encoding: "base64",
+        password: this.obscure(cryptPassword),
+      },
+    });
+  }
+
+  createAzureBlobCryptConfig({
+    containerSasUrl,
+    containerName,
+    remotePrefix = "",
+    cryptPassword,
+  }) {
+    const cleanPrefix = remotePrefix.replace(/^\/+|\/+$/g, "");
+    const target =
+      cleanPrefix === ""
+        ? `azraw:${containerName}`
+        : `azraw:${containerName}/${cleanPrefix}`;
+    return this.createConfig({
+      azraw: {
+        type: "azureblob",
+        sas_url: containerSasUrl,
+      },
+      cryptremote: {
+        type: "crypt",
+        remote: target,
         filename_encryption: "standard",
         directory_name_encryption: "true",
         filename_encoding: "base64",

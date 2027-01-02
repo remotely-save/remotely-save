@@ -5,12 +5,17 @@ import {
   type BlobGetPropertiesResponse,
   BlobServiceClient,
   BlobUploadCommonResponse,
-  BlockBlobClient,
+  type BlockBlobClient,
   ContainerClient,
   newPipeline,
 } from "@azure/storage-blob";
+import { base64 } from "rfc4648";
 import type { CheckConnectCallbackFunc, Entity } from "../../src/baseTypes";
-import { FakeFs } from "../../src/fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "../../src/fsAll";
 import {
   arrayBufferToHex,
   bufferToArrayBuffer,
@@ -75,9 +80,10 @@ const fromBlobPropsToEntity = (
   let mtimeCli = props.lastModified!.valueOf();
   const mtimeStr = props.metadata?.mtime;
   if (mtimeStr !== undefined && mtimeStr !== "") {
-    try {
-      mtimeCli = new Date(mtimeStr).valueOf();
-    } catch {}
+    const parsedMtime = new Date(mtimeStr).valueOf();
+    if (!Number.isNaN(parsedMtime)) {
+      mtimeCli = parsedMtime;
+    }
   }
 
   let hash: undefined | string = undefined;
@@ -100,6 +106,36 @@ const fromBlobPropsToEntity = (
   }
 
   return entity;
+};
+
+const downloadResponseToArrayBuffer = async (
+  rsp: Awaited<ReturnType<BlockBlobClient["download"]>>
+): Promise<ArrayBuffer> => {
+  if (rsp.blobBody !== undefined) {
+    return await (await rsp.blobBody).arrayBuffer();
+  }
+  if (rsp.readableStreamBody !== undefined) {
+    const chunks: Uint8Array[] = [];
+    let totalLen = 0;
+    for await (const chunk of rsp.readableStreamBody as unknown as AsyncIterable<
+      Uint8Array | string
+    >) {
+      const bytes =
+        typeof chunk === "string"
+          ? new TextEncoder().encode(chunk)
+          : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      chunks.push(bytes);
+      totalLen += bytes.byteLength;
+    }
+    const out = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return bufferToArrayBuffer(out);
+  }
+  return new ArrayBuffer(0);
 };
 
 export class FakeFsAzureBlobStorage extends FakeFs {
@@ -130,6 +166,7 @@ export class FakeFsAzureBlobStorage extends FakeFs {
   async walk(): Promise<Entity[]> {
     const entities: Entity[] = [];
     const realEntities = new Set<string>();
+    const synthFolders: Record<string, Entity> = {};
     for await (const blob of this.containerClient.listBlobsFlat({
       prefix: this.remotePrefix,
       includeMetadata: true,
@@ -144,20 +181,24 @@ export class FakeFsAzureBlobStorage extends FakeFs {
         },
         this.remotePrefix
       );
+      if (entity.key === "" || entity.key === "/") {
+        continue;
+      }
       entities.push(entity);
 
-      // so we need to fake the folders
+      // Synthesize parent folders unless a real folder blob exists
       realEntities.add(entity.key!);
+      delete synthFolders[entity.key!];
       for (const f of getFolderLevels(entity.key!, true)) {
         if (realEntities.has(f)) {
-          delete this.synthFoldersCache[f];
+          delete synthFolders[f];
           continue;
         }
         if (
-          !this.synthFoldersCache.hasOwnProperty(f) ||
-          entity.mtimeSvr! >= this.synthFoldersCache[f].mtimeSvr!
+          !Object.prototype.hasOwnProperty.call(synthFolders, f) ||
+          entity.mtimeSvr! >= synthFolders[f].mtimeSvr!
         ) {
-          this.synthFoldersCache[f] = {
+          synthFolders[f] = {
             key: f,
             keyRaw: f,
             size: 0,
@@ -172,8 +213,9 @@ export class FakeFsAzureBlobStorage extends FakeFs {
         }
       }
     }
-    for (const key of Object.keys(this.synthFoldersCache)) {
-      entities.push(this.synthFoldersCache[key]);
+    this.synthFoldersCache = { ...synthFolders };
+    for (const key of Object.keys(synthFolders)) {
+      entities.push(synthFolders[key]);
     }
     return entities;
   }
@@ -197,12 +239,18 @@ export class FakeFsAzureBlobStorage extends FakeFs {
         },
         this.remotePrefix
       );
+      if (entity.key === "" || entity.key === "/") {
+        continue;
+      }
       entities.push(entity);
     }
     return entities;
   }
 
   async stat(key: string): Promise<Entity> {
+    if (Object.prototype.hasOwnProperty.call(this.synthFoldersCache, key)) {
+      return this.synthFoldersCache[key];
+    }
     const remotePath = getBlobPath(key, this.remotePrefix);
     const blockBlobClient = this.containerClient.getBlockBlobClient(remotePath);
     const props = await blockBlobClient.getProperties();
@@ -293,7 +341,115 @@ export class FakeFsAzureBlobStorage extends FakeFs {
     if (rsp._response.status >= 300) {
       throw Error(`download ${key} failed with ${JSON.stringify(rsp)}`);
     }
-    return await (await rsp.blobBody)!.arrayBuffer();
+    return await downloadResponseToArrayBuffer(rsp);
+  }
+
+  override supportsChunkedWrite(): boolean {
+    return true;
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw new Error(`You should not call writeFileStream on ${key}!`);
+    }
+    if (totalSize === 0) {
+      return await this.writeFile(key, new ArrayBuffer(0), mtime, ctime);
+    }
+    const blobPath = getBlobPath(key, this.remotePrefix);
+    const blobClient = this.containerClient.getBlockBlobClient(blobPath);
+    const metadata: Record<string, string> = {
+      mtime: new Date(mtime).toISOString(),
+      ctime: new Date(ctime).toISOString(),
+    };
+
+    const blockIds: string[] = [];
+    let blockIndex = 0;
+    let uploadedBytes = 0;
+    for await (const chunkBuf of rechunkAsyncIterable(
+      chunks,
+      DEFAULT_STREAM_CHUNK_SIZE
+    )) {
+      if (chunkBuf.byteLength === 0) {
+        continue;
+      }
+      // Azure Block Blob requires all block IDs in a block list to have identical length
+      const rawId = new TextEncoder().encode(
+        String(blockIndex).padStart(8, "0")
+      );
+      const blockId = base64.stringify(rawId);
+      const stageRsp = await blobClient.stageBlock(
+        blockId,
+        bufferToArrayBuffer(chunkBuf),
+        chunkBuf.byteLength
+      );
+      if (stageRsp._response.status >= 300) {
+        throw new Error(
+          `Azure stageBlock ${blockIndex} for ${key} failed (${stageRsp._response.status})`
+        );
+      }
+      blockIds.push(blockId);
+      blockIndex += 1;
+      uploadedBytes += chunkBuf.byteLength;
+    }
+
+    if (uploadedBytes !== totalSize) {
+      throw new Error(
+        `Azure writeFileStream byte count mismatch for ${key}: expected ${totalSize}, uploaded ${uploadedBytes}`
+      );
+    }
+
+    const commitRsp = await blobClient.commitBlockList(blockIds, {
+      metadata,
+    });
+    if (commitRsp._response.status >= 300) {
+      throw new Error(
+        `Azure commitBlockList for ${key} failed (${commitRsp._response.status})`
+      );
+    }
+    return await this.stat(key);
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw new Error(`You should not call readFileChunks on ${key}!`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    const blobPath = getBlobPath(key, this.remotePrefix);
+    const blobClient = this.containerClient.getBlockBlobClient(blobPath);
+    let offset = 0;
+    while (offset < totalSize) {
+      const count = Math.min(chunkSize, totalSize - offset);
+      const rsp = await blobClient.download(offset, count);
+      if (rsp._response.status >= 300) {
+        throw new Error(
+          `Azure Range download (${offset}+${count}) for ${key} failed (${rsp._response.status})`
+        );
+      }
+      const arr = new Uint8Array(await downloadResponseToArrayBuffer(rsp));
+      if (arr.byteLength === 0) {
+        throw new Error(
+          `Azure Range download returned 0 bytes at offset=${offset} for ${key}`
+        );
+      }
+      yield arr;
+      offset += arr.byteLength;
+    }
   }
 
   async rename(key1: string, key2: string): Promise<void> {

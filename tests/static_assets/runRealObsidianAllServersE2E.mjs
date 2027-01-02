@@ -8,6 +8,8 @@ import {
   sha256Buffer,
   sha256File,
   snapshotVisibleTree,
+  startApacheDigestWebdavServer,
+  startAzuriteServer,
   startDufsServer,
   startVersityGwServer,
   startWebdisServer,
@@ -209,10 +211,20 @@ async function main() {
     dufsBin: bins.dufsBin,
     pathPrefix: "/dav-obs",
   });
+  const apacheDigestServer = await startApacheDigestWebdavServer({
+    apache2Bin: bins.apache2Bin,
+    pathPrefix: "/apache-digest-obs",
+  });
   const webdisServer = await startWebdisServer({
     redisServerBin: bins.redisServerBin,
     webdisBin: bins.webdisBin,
   });
+  const azuriteServer = await startAzuriteServer({
+    azuriteBin: bins.azuriteBin,
+  });
+  const azureObsContainer = "obs-real-azbkt";
+  const azureObsSasUrl =
+    await azuriteServer.ensureContainerSasUrl(azureObsContainer);
   const rcloneCli = new OfficialRcloneClient(bins.rcloneBin);
 
   const tmpBase = fs.mkdtempSync(
@@ -271,6 +283,27 @@ async function main() {
           username: webdisServer.username,
           password: webdisServer.password,
           remoteBaseDir: "obs-webdis-pfx/vault",
+        },
+        azureblobstorage: {
+          containerSasUrl: azureObsSasUrl,
+          containerName: azureObsContainer,
+          remotePrefix: "obs-azure-pfx/vault/",
+          generateFolderObject: false,
+          partsConcurrency: 2,
+          kind: "azureblobstorage",
+        },
+        pro: {
+          refreshToken: "obs-e2e-pro-refresh",
+          accessToken: "obs-e2e-pro-access",
+          accessTokenExpiresInMs: 3600000,
+          accessTokenExpiresAtTimeMs: Date.now() + 3600000,
+          enabledProFeatures: [
+            {
+              featureName: "feature-azure_blob_storage",
+              enableAtTimeMs: Date.now() - 60000,
+              expireAtTimeMs: Date.now() + 30 * 86400000,
+            },
+          ],
         },
         serviceType: "s3",
         password: "",
@@ -413,10 +446,18 @@ async function main() {
     );
     const largeRcloneHash = sha256Buffer(largeRcloneBuf);
 
-    const backends = ["s3", "webdav", "webdis"];
+    const backends = [
+      "s3",
+      "webdav",
+      "webdav-apache-digest",
+      "webdis",
+      "azureblobstorage",
+    ];
     const reportRows = [];
 
     for (const backend of backends) {
+      const effectiveServiceType =
+        backend === "webdav-apache-digest" ? "webdav" : backend;
       // 1) Plaintext + OpenSSL quick smoke inside real Obsidian
       for (const mode of ["plaintext", "openssl"]) {
         const prefixSub = `${backend}-${mode}-pfx/vault`;
@@ -428,21 +469,40 @@ async function main() {
 
         const password = mode === "plaintext" ? "" : `obs-openssl-${backend}`;
         const encMethod = mode === "openssl" ? "openssl-base64" : "rclone-base64";
+        const davAddr =
+          backend === "webdav-apache-digest"
+            ? apacheDigestServer.address
+            : davServer.address;
+        const davUser =
+          backend === "webdav-apache-digest"
+            ? apacheDigestServer.username
+            : davServer.username;
+        const davPass =
+          backend === "webdav-apache-digest"
+            ? apacheDigestServer.password
+            : davServer.password;
+        const davAuth = backend === "webdav-apache-digest" ? "digest" : "basic";
         const runRes = await cdp.evaluate(`
           (async () => {
             const plugin = window.app.plugins.plugins["remotely-save"];
             window.__rsRealStats.errors = [];
-            plugin.settings.serviceType = "${backend}";
-            plugin.settings.password = "${password}";
-            plugin.settings.encryptionMethod = "${encMethod}";
-            if ("${backend}" === "s3") {
-              plugin.settings.s3.remotePrefix = "${prefixSub}/";
-            } else if ("${backend}" === "webdav") {
-              plugin.settings.webdav.remoteBaseDir = "${prefixSub}";
-            } else {
-              plugin.settings.webdis.remoteBaseDir = "${prefixSub}";
+            plugin.settings.serviceType = ${JSON.stringify(effectiveServiceType)};
+            plugin.settings.password = ${JSON.stringify(password)};
+            plugin.settings.encryptionMethod = ${JSON.stringify(encMethod)};
+            if (${JSON.stringify(backend)} === "s3") {
+              plugin.settings.s3.remotePrefix = ${JSON.stringify(`${prefixSub}/`)};
+            } else if (${JSON.stringify(effectiveServiceType)} === "webdav") {
+              plugin.settings.webdav.address = ${JSON.stringify(davAddr)};
+              plugin.settings.webdav.username = ${JSON.stringify(davUser)};
+              plugin.settings.webdav.password = ${JSON.stringify(davPass)};
+              plugin.settings.webdav.authType = ${JSON.stringify(davAuth)};
+              plugin.settings.webdav.remoteBaseDir = ${JSON.stringify(prefixSub)};
+            } else if (${JSON.stringify(backend)} === "webdis") {
+              plugin.settings.webdis.remoteBaseDir = ${JSON.stringify(prefixSub)};
+            } else if (${JSON.stringify(backend)} === "azureblobstorage") {
+              plugin.settings.azureblobstorage.remotePrefix = ${JSON.stringify(`${prefixSub}/`)};
             }
-            plugin.vaultRandomID = "obs-vid-${backend}-${mode}-up";
+            plugin.vaultRandomID = ${JSON.stringify(`obs-vid-${backend}-${mode}-up`)};
             await plugin.syncRun("manual");
             return { errors: [...window.__rsRealStats.errors] };
           })()
@@ -491,6 +551,20 @@ async function main() {
       });
       await waitForObsidianFileCount(cdp, 2);
 
+      const davAddrRclone =
+        backend === "webdav-apache-digest"
+          ? apacheDigestServer.address
+          : davServer.address;
+      const davUserRclone =
+        backend === "webdav-apache-digest"
+          ? apacheDigestServer.username
+          : davServer.username;
+      const davPassRclone =
+        backend === "webdav-apache-digest"
+          ? apacheDigestServer.password
+          : davServer.password;
+      const davAuthRclone =
+        backend === "webdav-apache-digest" ? "digest" : "basic";
       const upStats = await cdp.evaluate(`
         (async () => {
           const plugin = window.app.plugins.plugins["remotely-save"];
@@ -498,17 +572,23 @@ async function main() {
           window.__rsRealStats.largeReadBinaryCalls = 0;
           window.__rsRealStats.getResourcePathCalls = 0;
           window.__rsRealStats.appendBinaryCalls = 0;
-          plugin.settings.serviceType = "${backend}";
-          plugin.settings.password = "${rclonePass}";
+          plugin.settings.serviceType = ${JSON.stringify(effectiveServiceType)};
+          plugin.settings.password = ${JSON.stringify(rclonePass)};
           plugin.settings.encryptionMethod = "rclone-base64";
-          if ("${backend}" === "s3") {
-            plugin.settings.s3.remotePrefix = "${rclonePfx}/";
-          } else if ("${backend}" === "webdav") {
-            plugin.settings.webdav.remoteBaseDir = "${rclonePfx}";
-          } else {
-            plugin.settings.webdis.remoteBaseDir = "${rclonePfx}";
+          if (${JSON.stringify(backend)} === "s3") {
+            plugin.settings.s3.remotePrefix = ${JSON.stringify(`${rclonePfx}/`)};
+          } else if (${JSON.stringify(effectiveServiceType)} === "webdav") {
+            plugin.settings.webdav.address = ${JSON.stringify(davAddrRclone)};
+            plugin.settings.webdav.username = ${JSON.stringify(davUserRclone)};
+            plugin.settings.webdav.password = ${JSON.stringify(davPassRclone)};
+            plugin.settings.webdav.authType = ${JSON.stringify(davAuthRclone)};
+            plugin.settings.webdav.remoteBaseDir = ${JSON.stringify(rclonePfx)};
+          } else if (${JSON.stringify(backend)} === "webdis") {
+            plugin.settings.webdis.remoteBaseDir = ${JSON.stringify(rclonePfx)};
+          } else if (${JSON.stringify(backend)} === "azureblobstorage") {
+            plugin.settings.azureblobstorage.remotePrefix = ${JSON.stringify(`${rclonePfx}/`)};
           }
-          plugin.vaultRandomID = "obs-vid-${backend}-rclone-1";
+          plugin.vaultRandomID = ${JSON.stringify(`obs-vid-${backend}-rclone-1`)};
           await plugin.syncRun("manual");
           return { ...window.__rsRealStats };
         })()
@@ -566,7 +646,27 @@ async function main() {
           `Real Obsidian [${backend}|rclone] -> official rclone decrypt`
         );
         rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
-      } else {
+      } else if (backend === "webdav-apache-digest") {
+        const conf = rcloneCli.createLocalDirCryptConfig({
+          cipherDir: path.join(apacheDigestServer.rootDir, rclonePfx),
+          cryptPassword: rclonePass,
+        });
+        rcloneCli.decryptRemoteToDir(conf, verifyDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(verifyDir).files,
+          snapshotVisibleTree(vaultDir).files,
+          `Real Obsidian [webdav-apache-digest|rclone] -> official rclone decrypt`
+        );
+        const newerDt = new Date(Date.now() + 2000);
+        for (const sf of [
+          path.join(stageDir, "rclone官方目录 🚀", "rclone-16.5mb.bin"),
+          path.join(stageDir, "研发 🚀", "笔记 100%.md"),
+        ]) {
+          fs.utimesSync(sf, newerDt, newerDt);
+        }
+        rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
+        apacheDigestServer.fixPermissions?.();
+      } else if (backend === "webdis") {
         const cipherDir = path.join(tmpBase, "webdis-obs-cipher");
         await webdisServer.exportNamespaceToDir(rclonePfx, cipherDir);
         const conf = rcloneCli.createLocalDirCryptConfig({
@@ -589,6 +689,27 @@ async function main() {
         }
         rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
         await webdisServer.importDirToNamespace(cipherDir, rclonePfx);
+      } else if (backend === "azureblobstorage") {
+        const conf = rcloneCli.createAzureBlobCryptConfig({
+          containerSasUrl: azureObsSasUrl,
+          containerName: azureObsContainer,
+          remotePrefix: rclonePfx,
+          cryptPassword: rclonePass,
+        });
+        rcloneCli.decryptRemoteToDir(conf, verifyDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(verifyDir).files,
+          snapshotVisibleTree(vaultDir).files,
+          `Real Obsidian [azureblobstorage|rclone] -> official rclone decrypt`
+        );
+        const newerDt = new Date(1799500000000);
+        for (const sf of [
+          path.join(stageDir, "rclone官方目录 🚀", "rclone-16.5mb.bin"),
+          path.join(stageDir, "研发 🚀", "笔记 100%.md"),
+        ]) {
+          fs.utimesSync(sf, newerDt, newerDt);
+        }
+        rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
       }
 
       // Real Obsidian syncs incremental changes + stream-downloads 16.5 MiB official-rclone file!
@@ -638,7 +759,7 @@ async function main() {
     }
 
     const summaryMd = [
-      "## Real Obsidian Desktop + Real Open-Source Servers (VersityGW S3 / Dufs WebDAV / Webdis+Redis) E2E Report",
+      "## Real Obsidian Desktop + Real Open-Source Servers (VersityGW S3 / Dufs WebDAV / Apache Digest WebDAV / Webdis+Redis / Microsoft Azurite) E2E Report",
       "",
       `- **Obsidian Runtime**: \`${runtimeInfo.userAgent}\``,
       `- **Plugin Version**: \`${runtimeInfo.pluginVersion}\``,
@@ -673,7 +794,9 @@ async function main() {
       });
     }
     rcloneCli.close();
+    await azuriteServer.close();
     await webdisServer.close();
+    await apacheDigestServer.close();
     await davServer.close();
     await s3Server.close();
     fs.rmSync(tmpBase, {

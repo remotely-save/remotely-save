@@ -11,6 +11,8 @@ import {
   sha256Buffer,
   sha256File,
   snapshotVisibleTree,
+  startApacheDigestWebdavServer,
+  startAzuriteServer,
   startDufsServer,
   startVersityGwServer,
   startWebdisServer,
@@ -21,12 +23,16 @@ import { strict as assert } from "assert";
 import fs from "fs";
 import path from "path";
 
+import {
+  DEFAULT_AZUREBLOBSTORAGE_CONFIG,
+  FakeFsAzureBlobStorage,
+} from "../../pro/src/fsAzureBlobStorage";
+import { syncer } from "../../pro/src/sync";
 import { FakeFsEncrypt } from "../../src/fsEncrypt";
 import { FakeFsLocal } from "../../src/fsLocal";
 import { DEFAULT_S3_CONFIG, FakeFsS3 } from "../../src/fsS3";
 import { DEFAULT_WEBDAV_CONFIG, FakeFsWebdav } from "../../src/fsWebdav";
 import { DEFAULT_WEBDIS_CONFIG, FakeFsWebdis } from "../../src/fsWebdis";
-import { syncer } from "../../pro/src/sync";
 
 const FILE_SIZE_16_5_MIB = 16 * 1024 * 1024 + 512 * 1024; // 17,301,504 bytes (3 x 5 MiB + 1.5 MiB)
 
@@ -194,13 +200,17 @@ function makePluginSettings({
   s3Config,
   webdavConfig,
   webdisConfig,
+  azureBlobConfig,
   password,
   encryptionMethod,
+  enabledProFeatures = [],
 }) {
   return {
     s3: s3Config ?? structuredClone(DEFAULT_S3_CONFIG),
     webdav: webdavConfig ?? structuredClone(DEFAULT_WEBDAV_CONFIG),
     webdis: webdisConfig ?? structuredClone(DEFAULT_WEBDIS_CONFIG),
+    azureblobstorage:
+      azureBlobConfig ?? structuredClone(DEFAULT_AZUREBLOBSTORAGE_CONFIG),
     password,
     serviceType,
     currLogLevel: "info",
@@ -229,13 +239,24 @@ function makePluginSettings({
     enableMobileStatusBar: false,
     encryptionMethod,
     pro: {
-      refreshToken: "",
-      accessToken: "",
-      accessTokenExpiresInMs: 0,
-      accessTokenExpiresAtTimeMs: 0,
-      enabledProFeatures: [],
+      refreshToken: enabledProFeatures.length > 0 ? "e2e-pro-refresh" : "",
+      accessToken: enabledProFeatures.length > 0 ? "e2e-pro-access" : "",
+      accessTokenExpiresInMs: 3600000,
+      accessTokenExpiresAtTimeMs: Date.now() + 3600000,
+      enabledProFeatures,
     },
   };
+}
+
+function makeOfflineProEntitlement(featureName) {
+  const now = Date.now();
+  return [
+    {
+      featureName,
+      enableAtTimeMs: now - 60000,
+      expireAtTimeMs: now + 30 * 86400000,
+    },
+  ];
 }
 
 async function assertEncryptedStorageHasNoPlaintextLeak({
@@ -247,6 +268,9 @@ async function assertEncryptedStorageHasNoPlaintextLeak({
   remoteBaseDir,
   webdisServer,
   webdisNamespace,
+  azuriteServer,
+  azureContainerName,
+  azureEffectivePrefix,
   plainNeedle = "研发 100% 计划",
 }) {
   if (backend === "s3") {
@@ -262,7 +286,7 @@ async function assertEncryptedStorageHasNoPlaintextLeak({
         `Encrypted S3 storage leaked plaintext filename: ${rel}`
       );
     }
-  } else if (backend === "webdav") {
+  } else if (backend === "webdav" || backend === "webdav-apache-digest") {
     const cleanBase = remoteBaseDir.replace(/^\/+|\/+$/g, "");
     const targetDir = cleanBase
       ? path.join(davServer.rootDir, cleanBase)
@@ -272,7 +296,7 @@ async function assertEncryptedStorageHasNoPlaintextLeak({
       assert.equal(
         rel.includes("readme.md") || rel.includes(plainNeedle),
         false,
-        `Encrypted WebDAV storage leaked plaintext filename: ${rel}`
+        `Encrypted WebDAV (${backend}) storage leaked plaintext filename: ${rel}`
       );
     }
   } else if (backend === "webdis") {
@@ -286,6 +310,18 @@ async function assertEncryptedStorageHasNoPlaintextLeak({
         `Encrypted Webdis storage leaked plaintext key: ${k}`
       );
     }
+  } else if (backend === "azureblobstorage") {
+    const blobNames = await azuriteServer.listBlobNames(
+      azureContainerName,
+      azureEffectivePrefix
+    );
+    for (const bName of blobNames) {
+      assert.equal(
+        bName.includes("readme.md") || bName.includes(plainNeedle),
+        false,
+        `Encrypted Azurite storage leaked plaintext blob name: ${bName}`
+      );
+    }
   }
 }
 
@@ -297,7 +333,10 @@ async function runSingleMatrixCell({
   s3Server,
   davRootServer,
   davPrefixedServer,
+  apacheRootServer,
+  apachePrefixedServer,
   webdisServer,
+  azuriteServer,
   rcloneCli,
 }) {
   const label = `[Cell #${String(cellIdx + 1).padStart(
@@ -342,6 +381,10 @@ async function runSingleMatrixCell({
   let effectiveDavNamespace = "";
   let webdisBaseDir = "";
   let effectiveWebdisNamespace = "";
+  let azureContainerName = "";
+  let azureContainerSasUrl = "";
+  let azurePrefix = "";
+  let azureEffectivePrefix = "";
   let buildRemoteFs;
   let settings;
 
@@ -382,8 +425,15 @@ async function runSingleMatrixCell({
       encryptionMethod,
     });
     buildRemoteFs = () => new FakeFsS3(s3Config);
-  } else if (backend === "webdav") {
-    davServer = withPrefix ? davPrefixedServer : davRootServer;
+  } else if (backend === "webdav" || backend === "webdav-apache-digest") {
+    const isApacheDigest = backend === "webdav-apache-digest";
+    davServer = isApacheDigest
+      ? withPrefix
+        ? apachePrefixedServer
+        : apacheRootServer
+      : withPrefix
+        ? davPrefixedServer
+        : davRootServer;
     davBaseDir = withPrefix ? `/org-team-${cellIdx}/sub-vault/` : "";
     effectiveDavNamespace = withPrefix
       ? `org-team-${cellIdx}/sub-vault`
@@ -396,13 +446,14 @@ async function runSingleMatrixCell({
       );
       fs.mkdirSync(path.dirname(siblingDav), { recursive: true });
       fs.writeFileSync(siblingDav, "sibling-webdav-must-survive", "utf8");
+      davServer.fixPermissions?.();
     }
     const webdavConfig = {
       ...structuredClone(DEFAULT_WEBDAV_CONFIG),
       address: davServer.address,
       username: davServer.username,
       password: davServer.password,
-      authType: "basic",
+      authType: isApacheDigest ? "digest" : "basic",
       depth: "manual_1",
       manualRecursive: true,
       remoteBaseDir: davBaseDir,
@@ -450,6 +501,41 @@ async function runSingleMatrixCell({
     });
     buildRemoteFs = () =>
       new FakeFsWebdis(webdisConfig, sharedVaultName, async () => {});
+  } else if (backend === "azureblobstorage") {
+    azureContainerName = `az-cell-${cellIdx}`;
+    azureContainerSasUrl =
+      await azuriteServer.ensureContainerSasUrl(azureContainerName);
+    azurePrefix = withPrefix ? `org-team-${cellIdx}/sub-vault` : "";
+    azureEffectivePrefix = withPrefix
+      ? `org-team-${cellIdx}/sub-vault/`
+      : `${sharedVaultName}/`;
+    if (withPrefix) {
+      await azuriteServer.writeRawBlob(
+        azureContainerName,
+        "other-tenant/untouched.txt",
+        "sibling-azure-must-survive"
+      );
+    }
+    const azureBlobConfig = {
+      ...structuredClone(DEFAULT_AZUREBLOBSTORAGE_CONFIG),
+      containerSasUrl: azureContainerSasUrl,
+      containerName: azureContainerName,
+      remotePrefix: azurePrefix,
+      // Exercise both synthesized folders (false) and real hdi_isfolder blobs (true)
+      generateFolderObject: withPrefix,
+      partsConcurrency: 3,
+    };
+    settings = makePluginSettings({
+      serviceType: "azureblobstorage",
+      azureBlobConfig,
+      password,
+      encryptionMethod,
+      enabledProFeatures: makeOfflineProEntitlement(
+        "feature-azure_blob_storage"
+      ),
+    });
+    buildRemoteFs = () =>
+      new FakeFsAzureBlobStorage(azureBlobConfig, sharedVaultName);
   }
 
   try {
@@ -502,6 +588,9 @@ async function runSingleMatrixCell({
         remoteBaseDir: effectiveDavNamespace,
         webdisServer,
         webdisNamespace: effectiveWebdisNamespace,
+        azuriteServer,
+        azureContainerName,
+        azureEffectivePrefix,
       });
     }
 
@@ -516,7 +605,7 @@ async function runSingleMatrixCell({
     // =========================================================================
     // Stage 2: Server modified files (both content changes AND filename rename)
     // =========================================================================
-    if (backend !== "webdis") {
+    if (backend !== "webdis" && backend !== "azureblobstorage") {
       // Explicitly test same-byte-length overwrite across a 1s HTTP Last-Modified tick on S3/WebDAV
       await waitNextWallClockSecond();
     }
@@ -757,12 +846,18 @@ async function runSingleMatrixCell({
           clientA.snapshot().files,
           `${label} Stage 7b (Client B matches Client A after official rclone S3 mutations)`
         );
-      } else if (backend === "webdav") {
-        rcloneConfPath = rcloneCli.createWebdavCryptConfig({
-          davServer,
-          remoteBaseDir: effectiveDavNamespace,
-          cryptPassword: password,
-        });
+      } else if (backend === "webdav" || backend === "webdav-apache-digest") {
+        const isApacheDigest = backend === "webdav-apache-digest";
+        rcloneConfPath = isApacheDigest
+          ? rcloneCli.createLocalDirCryptConfig({
+              cipherDir: path.join(davServer.rootDir, effectiveDavNamespace),
+              cryptPassword: password,
+            })
+          : rcloneCli.createWebdavCryptConfig({
+              davServer,
+              remoteBaseDir: effectiveDavNamespace,
+              cryptPassword: password,
+            });
         // 7a. Official rclone binary decrypts plugin's encrypted WebDAV tree
         rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
         assertFileMapsEqual(
@@ -809,6 +904,23 @@ async function runSingleMatrixCell({
           "# Readme\nOverwritten directly by official rclone CLI binary on real WebDAV server with extra details!\n",
           "utf8"
         );
+        if (isApacheDigest) {
+          const newerStageDt = new Date(Date.now() + 2000);
+          for (const sf of [
+            path.join(
+              stageSrc,
+              "rclone官方直传 🚀",
+              "长目录名_EME_WideBlock_Over_32_Bytes_子目录",
+              "from-official-rclone 100%.md"
+            ),
+            path.join(stageSrc, "rclone官方直传 🚀", "block-0b.bin"),
+            path.join(stageSrc, "rclone官方直传 🚀", "block-exact-64k.bin"),
+            path.join(stageSrc, "rclone官方直传 🚀", "block-64k-plus-1.bin"),
+            path.join(stageSrc, "readme.md"),
+          ]) {
+            fs.utimesSync(sf, newerStageDt, newerStageDt);
+          }
+        }
 
         rcloneCli.run(rcloneConfPath, ["copy", stageSrc, "cryptremote:"]);
         rcloneCli.run(rcloneConfPath, [
@@ -825,6 +937,7 @@ async function runSingleMatrixCell({
           "purge",
           "cryptremote:server-combo-renamed 目录改名",
         ]);
+        davServer.fixPermissions?.();
 
         await clientA.sync();
         await clientB.sync();
@@ -903,6 +1016,93 @@ async function runSingleMatrixCell({
           clientA.snapshot().files,
           snapshotVisibleTree(rcloneDecryptOutDir).files,
           `${label} Stage 7b (plugin recognizes, downloads, and decrypts official rclone ciphertexts from Webdis)`
+        );
+      } else if (backend === "azureblobstorage") {
+        rcloneConfPath = rcloneCli.createAzureBlobCryptConfig({
+          containerSasUrl: azureContainerSasUrl,
+          containerName: azureContainerName,
+          remotePrefix: azureEffectivePrefix,
+          cryptPassword: password,
+        });
+        // 7a. Official rclone binary decrypts plugin's encrypted Azure blobs directly over HTTP SAS URL!
+        rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(rcloneDecryptOutDir).files,
+          clientA.snapshot().files,
+          `${label} Stage 7a (official rclone CLI decrypts plugin Azurite Azure Blob data)`
+        );
+
+        // 7b. Official rclone binary writes, overwrites, renames, and purges encrypted blobs directly on Azurite!
+        const stageSrc = path.join(cellTmp, "rclone-azure-src");
+        fs.mkdirSync(
+          path.join(
+            stageSrc,
+            "rclone官方直传 🚀",
+            "长目录名_EME_WideBlock_Over_32_Bytes_子目录"
+          ),
+          { recursive: true }
+        );
+        const stageFiles = [
+          [
+            path.join(
+              stageSrc,
+              "rclone官方直传 🚀",
+              "长目录名_EME_WideBlock_Over_32_Bytes_子目录",
+              "from-official-rclone 100%.md"
+            ),
+            "# Encrypted and uploaded by official rclone binary directly to Azurite!\n",
+          ],
+          [
+            path.join(stageSrc, "rclone官方直传 🚀", "block-0b.bin"),
+            Buffer.alloc(0),
+          ],
+          [
+            path.join(stageSrc, "rclone官方直传 🚀", "block-exact-64k.bin"),
+            makeDeterministicBuffer(65536, 0x1234abcd),
+          ],
+          [
+            path.join(stageSrc, "rclone官方直传 🚀", "block-64k-plus-1.bin"),
+            makeDeterministicBuffer(65537, 0x5678ef01),
+          ],
+          [
+            path.join(stageSrc, "readme.md"),
+            "# Readme\nOverwritten directly by official rclone CLI binary on real Azurite server with extra details!\n",
+          ],
+        ];
+        const newerStageDt = new Date(1799000000000);
+        for (const [fp, data] of stageFiles) {
+          fs.writeFileSync(fp, data);
+          fs.utimesSync(fp, newerStageDt, newerStageDt);
+        }
+
+        rcloneCli.run(rcloneConfPath, ["copy", stageSrc, "cryptremote:"]);
+        rcloneCli.run(rcloneConfPath, [
+          "moveto",
+          "cryptremote:zero-empty.md",
+          "cryptremote:rclone-renamed-file 官方改名.md",
+        ]);
+        rcloneCli.run(rcloneConfPath, [
+          "moveto",
+          "cryptremote:server-combo 混合改动",
+          "cryptremote:rclone-moved-dir 官方改目录",
+        ]);
+        rcloneCli.run(rcloneConfPath, [
+          "purge",
+          "cryptremote:server-combo-renamed 目录改名",
+        ]);
+
+        await clientA.sync();
+        await clientB.sync();
+        rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
+        assertFileMapsEqual(
+          clientA.snapshot().files,
+          snapshotVisibleTree(rcloneDecryptOutDir).files,
+          `${label} Stage 7b (plugin recognizes, downloads, and decrypts official rclone Azurite mutations)`
+        );
+        assertFileMapsEqual(
+          clientB.snapshot().files,
+          clientA.snapshot().files,
+          `${label} Stage 7b (Client B matches Client A after official rclone Azurite mutations)`
         );
       }
     }
@@ -1059,7 +1259,7 @@ async function runSingleMatrixCell({
           ),
           "sibling-s3-must-survive"
         );
-      } else if (backend === "webdav") {
+      } else if (backend === "webdav" || backend === "webdav-apache-digest") {
         assert.equal(
           fs.readFileSync(
             path.join(davServer.rootDir, `other-tenant-${cellIdx}`, "untouched.txt"),
@@ -1076,6 +1276,14 @@ async function runSingleMatrixCell({
           { headers: { Authorization: webdisServer.authHeader } }
         );
         assert.equal(await rsp.text(), "sibling-webdis-must-survive");
+      } else if (backend === "azureblobstorage") {
+        assert.equal(
+          await azuriteServer.readRawBlobText(
+            azureContainerName,
+            "other-tenant/untouched.txt"
+          ),
+          "sibling-azure-must-survive"
+        );
       }
     }
 
@@ -1087,13 +1295,18 @@ async function runSingleMatrixCell({
   } finally {
     if (backend === "s3" && bucketName) {
       s3Server.destroyBucket(bucketName);
-    } else if (backend === "webdav" && effectiveDavNamespace) {
+    } else if (
+      (backend === "webdav" || backend === "webdav-apache-digest") &&
+      effectiveDavNamespace
+    ) {
       fs.rmSync(path.join(davServer.rootDir, effectiveDavNamespace.split("/")[0]), {
         recursive: true,
         force: true,
       });
     } else if (backend === "webdis") {
       await webdisServer.flushDb();
+    } else if (backend === "azureblobstorage" && azureContainerName) {
+      await azuriteServer.destroyContainer(azureContainerName);
     }
     fs.rmSync(cellTmp, { recursive: true, force: true });
   }
@@ -1107,7 +1320,9 @@ async function runSingleMatrixCell({
 async function runLargeFileChunkedMatrix({
   s3Server,
   davPrefixedServer,
+  apachePrefixedServer,
   webdisServer,
+  azuriteServer,
   rcloneCli,
 }) {
   console.log(
@@ -1118,7 +1333,13 @@ async function runLargeFileChunkedMatrix({
   const largeBufB = makeDeterministicBuffer(FILE_SIZE_16_5_MIB, 0xe5f60718);
   const largeHashB = sha256Buffer(largeBufB);
 
-  const backends = ["s3", "webdav", "webdis"];
+  const backends = [
+    "s3",
+    "webdav",
+    "webdav-apache-digest",
+    "webdis",
+    "azureblobstorage",
+  ];
   const modes = ["plaintext", "rclone", "openssl"];
   const results = [];
 
@@ -1137,11 +1358,15 @@ async function runLargeFileChunkedMatrix({
       const encryptionMethod =
         encMode === "openssl" ? "openssl-base64" : "rclone-base64";
       const vaultName = `LargeVault_${backend}_${encMode}`;
-      const bucketName = `large-bkt-${backend}-${encMode}`;
+      const bucketName = `large-bkt-${backend}-${encMode}`.replace(
+        /[^a-z0-9-]/g,
+        "-"
+      );
       const prefixDir = `large-pfx-${backend}-${encMode}/sub`;
 
       let buildRemoteFs;
       let settings;
+      let azureSasUrl = "";
 
       if (backend === "s3") {
         s3Server.ensureBucket(bucketName);
@@ -1164,13 +1389,15 @@ async function runLargeFileChunkedMatrix({
           encryptionMethod,
         });
         buildRemoteFs = () => new FakeFsS3(s3Config);
-      } else if (backend === "webdav") {
+      } else if (backend === "webdav" || backend === "webdav-apache-digest") {
+        const isApache = backend === "webdav-apache-digest";
+        const targetDav = isApache ? apachePrefixedServer : davPrefixedServer;
         const webdavConfig = {
           ...structuredClone(DEFAULT_WEBDAV_CONFIG),
-          address: davPrefixedServer.address,
-          username: davPrefixedServer.username,
-          password: davPrefixedServer.password,
-          authType: "basic",
+          address: targetDav.address,
+          username: targetDav.username,
+          password: targetDav.password,
+          authType: isApache ? "digest" : "basic",
           depth: "manual_1",
           manualRecursive: true,
           remoteBaseDir: prefixDir,
@@ -1183,7 +1410,7 @@ async function runLargeFileChunkedMatrix({
         });
         buildRemoteFs = () =>
           new FakeFsWebdav(webdavConfig, vaultName, async () => {});
-      } else {
+      } else if (backend === "webdis") {
         await webdisServer.flushDb();
         const webdisConfig = {
           ...structuredClone(DEFAULT_WEBDIS_CONFIG),
@@ -1200,6 +1427,27 @@ async function runLargeFileChunkedMatrix({
         });
         buildRemoteFs = () =>
           new FakeFsWebdis(webdisConfig, vaultName, async () => {});
+      } else if (backend === "azureblobstorage") {
+        azureSasUrl = await azuriteServer.ensureContainerSasUrl(bucketName);
+        const azureBlobConfig = {
+          ...structuredClone(DEFAULT_AZUREBLOBSTORAGE_CONFIG),
+          containerSasUrl: azureSasUrl,
+          containerName: bucketName,
+          remotePrefix: prefixDir,
+          generateFolderObject: false,
+          partsConcurrency: 2,
+        };
+        settings = makePluginSettings({
+          serviceType: "azureblobstorage",
+          azureBlobConfig,
+          password,
+          encryptionMethod,
+          enabledProFeatures: makeOfflineProEntitlement(
+            "feature-azure_blob_storage"
+          ),
+        });
+        buildRemoteFs = () =>
+          new FakeFsAzureBlobStorage(azureBlobConfig, vaultName);
       }
 
       try {
@@ -1295,20 +1543,29 @@ async function runLargeFileChunkedMatrix({
               `[s3|rclone] Official rclone CLI decrypted 16.5 MiB SHA-256 mismatch`
             );
             rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
-          } else if (backend === "webdav") {
-            const conf = rcloneCli.createWebdavCryptConfig({
-              davServer: davPrefixedServer,
-              remoteBaseDir: prefixDir,
-              cryptPassword: password,
-            });
+          } else if (backend === "webdav" || backend === "webdav-apache-digest") {
+            const isApache = backend === "webdav-apache-digest";
+            const conf = isApache
+              ? rcloneCli.createLocalDirCryptConfig({
+                  cipherDir: path.join(apachePrefixedServer.rootDir, prefixDir),
+                  cryptPassword: password,
+                })
+              : rcloneCli.createWebdavCryptConfig({
+                  davServer: davPrefixedServer,
+                  remoteBaseDir: prefixDir,
+                  cryptPassword: password,
+                });
             rcloneCli.decryptRemoteToDir(conf, verifyDir);
             assert.equal(
               sha256File(path.join(verifyDir, relLargeA)),
               largeHashA,
-              `[webdav|rclone] Official rclone CLI decrypted 16.5 MiB SHA-256 mismatch`
+              `[${backend}|rclone] Official rclone CLI decrypted 16.5 MiB SHA-256 mismatch`
             );
             rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
-          } else {
+            if (isApache) {
+              apachePrefixedServer.fixPermissions?.();
+            }
+          } else if (backend === "webdis") {
             const cipherDir = path.join(tmp, "webdis-large-cipher");
             await webdisServer.exportNamespaceToDir(prefixDir, cipherDir);
             const conf = rcloneCli.createLocalDirCryptConfig({
@@ -1329,6 +1586,26 @@ async function runLargeFileChunkedMatrix({
             );
             rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
             await webdisServer.importDirToNamespace(cipherDir, prefixDir);
+          } else if (backend === "azureblobstorage") {
+            const conf = rcloneCli.createAzureBlobCryptConfig({
+              containerSasUrl: azureSasUrl,
+              containerName: bucketName,
+              remotePrefix: prefixDir,
+              cryptPassword: password,
+            });
+            rcloneCli.decryptRemoteToDir(conf, verifyDir);
+            assert.equal(
+              sha256File(path.join(verifyDir, relLargeA)),
+              largeHashA,
+              `[azureblobstorage|rclone] Official rclone CLI decrypted 16.5 MiB SHA-256 mismatch`
+            );
+            const newerLargeDt = new Date(1799100000000);
+            fs.utimesSync(
+              path.join(stageDir, relLargeB),
+              newerLargeDt,
+              newerLargeDt
+            );
+            rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
           }
         }
 
@@ -1376,8 +1653,15 @@ async function runLargeFileChunkedMatrix({
             path.join(davPrefixedServer.rootDir, prefixDir.split("/")[0]),
             { recursive: true, force: true }
           );
-        } else {
+        } else if (backend === "webdav-apache-digest") {
+          fs.rmSync(
+            path.join(apachePrefixedServer.rootDir, prefixDir.split("/")[0]),
+            { recursive: true, force: true }
+          );
+        } else if (backend === "webdis") {
           await webdisServer.flushDb();
+        } else if (backend === "azureblobstorage") {
+          await azuriteServer.destroyContainer(bucketName);
         }
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -1402,22 +1686,42 @@ async function main() {
     dufsBin: bins.dufsBin,
     pathPrefix: "/dav-prefix",
   });
+  const apacheRootServer = await startApacheDigestWebdavServer({
+    apache2Bin: bins.apache2Bin,
+    pathPrefix: "",
+  });
+  const apachePrefixedServer = await startApacheDigestWebdavServer({
+    apache2Bin: bins.apache2Bin,
+    pathPrefix: "/apache-dav-prefix",
+  });
   const webdisServer = await startWebdisServer({
     redisServerBin: bins.redisServerBin,
     webdisBin: bins.webdisBin,
+  });
+  const azuriteServer = await startAzuriteServer({
+    azuriteBin: bins.azuriteBin,
   });
   const rcloneCli = new OfficialRcloneClient(bins.rcloneBin);
 
   try {
     console.log(
       `Started real servers:\n` +
-        `  - S3 (VersityGW):        ${s3Server.endpoint}\n` +
-        `  - WebDAV Root (Dufs):    ${davRootServer.address}\n` +
-        `  - WebDAV Prefix (Dufs):  ${davPrefixedServer.address}\n` +
-        `  - Webdis (Redis+Webdis): ${webdisServer.address}\n`
+        `  - S3 (VersityGW):                 ${s3Server.endpoint}\n` +
+        `  - WebDAV Basic Root (Dufs):       ${davRootServer.address}\n` +
+        `  - WebDAV Basic Prefix (Dufs):     ${davPrefixedServer.address}\n` +
+        `  - WebDAV Digest Root (Apache2):   ${apacheRootServer.address}\n` +
+        `  - WebDAV Digest Prefix (Apache2): ${apachePrefixedServer.address}\n` +
+        `  - Webdis (Redis+Webdis):          ${webdisServer.address}\n` +
+        `  - Azure Blob (Microsoft Azurite): ${azuriteServer.endpoint}\n`
     );
 
-    const backends = ["s3", "webdav", "webdis"];
+    const backends = [
+      "s3",
+      "webdav",
+      "webdav-apache-digest",
+      "webdis",
+      "azureblobstorage",
+    ];
     const encModes = ["plaintext", "openssl", "rclone"];
     const prefixModes = [false, true];
 
@@ -1434,7 +1738,10 @@ async function main() {
             s3Server,
             davRootServer,
             davPrefixedServer,
+            apacheRootServer,
+            apachePrefixedServer,
             webdisServer,
+            azuriteServer,
             rcloneCli,
           });
           if (rep) cellReports.push(rep);
@@ -1448,7 +1755,9 @@ async function main() {
       : await runLargeFileChunkedMatrix({
           s3Server,
           davPrefixedServer,
+          apachePrefixedServer,
           webdisServer,
+          azuriteServer,
           rcloneCli,
         });
 
@@ -1457,11 +1766,13 @@ async function main() {
       "## Real Open-Source Servers Sync & Official RClone Interop E2E Report",
       "",
       `- **S3 Server**: VersityGW (\`posix --sidecar\`, AWS SigV4 + Multipart + Range 206)`,
-      `- **WebDAV Server**: Dufs (\`--enable-cors\`, Basic Auth, \`--path-prefix\`, \`PATCH X-Update-Range: append\`, Range 206)`,
+      `- **WebDAV Basic Server**: Dufs (\`--enable-cors\`, Basic Auth, \`--path-prefix\`, \`PATCH X-Update-Range: append\`, Range 206)`,
+      `- **WebDAV Digest Server**: Apache 2.4 (\`mod_dav_fs\` + \`mod_auth_digest\`, RFC 2617/7616 Digest Auth with UTF-8 credentials, \`PUT Content-Range\` partial updates, Range 206)`,
       `- **Webdis Server**: Redis + Webdis (Basic Auth ACL, \`SCAN\`/\`HSET\`/\`SET\`/\`APPEND\`/\`GETRANGE\`)`,
+      `- **Azure Blob Server**: Microsoft Azurite (Container SAS URL, \`stageBlock\`/\`commitBlockList\` + \`x-ms-meta-mtime\`, \`generateFolderObject\` true/false, Range 206)`,
       `- **Official RClone CLI**: Bidirectional \`crypt\` (\`rclone-base64\`) verification (Plugin -> RClone & RClone -> Plugin)`,
-      `- **Lifecycle Matrix**: \`${cellReports.length}/18\` cells passed (8 stages incl. 5-round chaos sync per cell)`,
-      `- **Large-File (>=15 MiB) Chunked Matrix**: \`${largeReports.length}/9\` combinations passed (\`16.5 MiB\` streaming up/down)`,
+      `- **Lifecycle Matrix**: \`${cellReports.length}/30\` cells passed (8 stages incl. 5-round chaos sync per cell)`,
+      `- **Large-File (>=15 MiB) Chunked Matrix**: \`${largeReports.length}/15\` combinations passed (\`16.5 MiB\` streaming up/down)`,
       `- **Total Duration**: \`${totalSec} s\``,
       "",
     ].join("\n");
@@ -1472,7 +1783,10 @@ async function main() {
     }
   } finally {
     rcloneCli.close();
+    await azuriteServer.close();
     await webdisServer.close();
+    await apachePrefixedServer.close();
+    await apacheRootServer.close();
     await davPrefixedServer.close();
     await davRootServer.close();
     await s3Server.close();
