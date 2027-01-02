@@ -6,8 +6,27 @@ name: BuildCI
 on:
   push:
     branches: ["**"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "assets/**"
+      - "LICENSE"
+      - "**/LICENSE*"
+      - ".github/ISSUE_TEMPLATE/**"
   pull_request:
     branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "assets/**"
+      - "LICENSE"
+      - "**/LICENSE*"
+      - ".github/ISSUE_TEMPLATE/**"
+
+# Cancel superseded runs (including on master and PRs) to avoid queue buildup
+concurrency:
+  group: buildci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
