@@ -581,6 +581,16 @@ export async function startWebdisServer({
 /**
  * Wrapper around the official `rclone` CLI binary for bidirectional crypt verification.
  */
+function cleanRcloneEnv() {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!k.startsWith("RCLONE_") && v !== undefined) {
+      env[k] = v;
+    }
+  }
+  return env;
+}
+
 export class OfficialRcloneClient {
   constructor(rcloneBin) {
     this.rcloneBin = rcloneBin;
@@ -593,7 +603,7 @@ export class OfficialRcloneClient {
       const out = execFileSync(
         this.rcloneBin,
         ["obscure", plainPassword],
-        { encoding: "utf8" }
+        { encoding: "utf8", env: cleanRcloneEnv() }
       ).trim();
       this.obscureCache.set(plainPassword, out);
     }
@@ -695,6 +705,7 @@ export class OfficialRcloneClient {
       {
         encoding: "utf8",
         maxBuffer: 32 * 1024 * 1024,
+        env: cleanRcloneEnv(),
       }
     );
   }

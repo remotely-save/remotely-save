@@ -20,9 +20,9 @@ jobs:
 
     env:
       OBSIDIAN_VERSION: "1.16.2"
-      VERSITYGW_VERSION: "1.12.0"
-      DUFS_VERSION: "0.49.0"
-      RCLONE_VERSION: "1.76.1"
+      RS_VERSITYGW_VER: "1.12.0"
+      RS_DUFS_VER: "0.49.0"
+      RS_RCLONE_VER: "1.76.1"
       NEXTCLOUD_IMAGE: "nextcloud:31-apache"
       NEXTCLOUD_URL: "http://127.0.0.1:8088"
       NEXTCLOUD_USER: "rse2e"
@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/rs-e2e-bins
-          key: ${{ runner.os }}-e2e-oss-bins-vgw${{ env.VERSITYGW_VERSION }}-dufs${{ env.DUFS_VERSION }}-rclone${{ env.RCLONE_VERSION }}
+          key: ${{ runner.os }}-e2e-oss-bins-vgw${{ env.RS_VERSITYGW_VER }}-dufs${{ env.RS_DUFS_VER }}-rclone${{ env.RS_RCLONE_VER }}
 
       - name: Install Obsidian Desktop, Xvfb, Redis & Webdis (without starting background daemons)
         run: |
@@ -113,7 +113,7 @@ jobs:
       - name: Provision Real Nextcloud WebDAV User & Run Nextcloud Chunked Streaming E2E
         env:
           REQUIRE_RCLONE_CLI: "true"
-          RCLONE_BIN: "/tmp/rs-e2e-bins/rclone"
+          RS_RCLONE_BIN: "/tmp/rs-e2e-bins/rclone"
         run: |
           echo "Waiting for Nextcloud auto-installation (/status.php)..."
           INSTALLED=0

@@ -399,7 +399,13 @@ async function main() {
   const ncUsername = process.env.NEXTCLOUD_USER || "rse2e";
   // Exercises RFC 7617 Basic Auth with ASCII special chars (@, $, !) + Latin-1/UTF-8 (§, é) (#987, #1038)
   const ncPassword = process.env.NEXTCLOUD_PASSWORD || "P@ss$w0rd!§é2027";
-  const rcloneBin = process.env.RCLONE_BIN || "rclone";
+  const rcloneBin =
+    process.env.RS_RCLONE_BIN || process.env.RCLONE_BIN || "rclone";
+  const rcloneEnv = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([k, v]) => !k.startsWith("RCLONE_") && v !== undefined
+    )
+  );
 
   const ncStatus = await waitForNextcloudReady(nextcloudRawOrigin);
   console.log(
@@ -790,12 +796,17 @@ async function main() {
     // Verify encrypted Nextcloud vault using official Go rclone CLI (`webdav` + `crypt`) if installed!
     let rcloneCliVerified = "SKIPPED";
     try {
-      execFileSync(rcloneBin, ["version"], { stdio: "ignore" });
+      execFileSync(rcloneBin, ["version"], {
+        stdio: "ignore",
+        env: rcloneEnv,
+      });
       const obscuredPass = execFileSync(rcloneBin, ["obscure", rclonePass], {
         encoding: "utf8",
+        env: rcloneEnv,
       }).trim();
       const obscuredDavPass = execFileSync(rcloneBin, ["obscure", ncPassword], {
         encoding: "utf8",
+        env: rcloneEnv,
       }).trim();
       const rcloneConfPath = path.join(tmpBase, "rclone-nc.conf");
       fs.writeFileSync(
@@ -825,7 +836,7 @@ async function main() {
       execFileSync(
         rcloneBin,
         ["--config", rcloneConfPath, "copy", "nccrypt:", verifyDir],
-        { stdio: "inherit" }
+        { stdio: "inherit", env: rcloneEnv }
       );
       assert.equal(
         fs.readFileSync(path.join(verifyDir, encNoteRel), "utf8"),
