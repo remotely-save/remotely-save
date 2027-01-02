@@ -65,10 +65,14 @@ export function safeGetReasonPhrase(status: number): string {
 /**
  * https://stackoverflow.com/questions/32850898/how-to-check-if-a-string-has-any-non-iso-8859-1-characters-with-javascript
  * @param str
- * @returns true if all are iso 8859 1 chars
+ * @returns true if all code units are within ISO-8859-1 (U+0000..U+00FF), valid for Fetch `ResponseInit` ByteString headers
  */
-function onlyAscii(str: string) {
-  return !/[^\u0000-\u00ff]/g.test(str);
+function onlyLatin1(str: string): boolean {
+  return !/[^\u0000-\u00ff]/.test(str);
+}
+
+function onlyTrueAscii(str: string): boolean {
+  return !/[^\u0000-\u007f]/.test(str);
 }
 
 /**
@@ -156,7 +160,7 @@ if (VALID_REQURL) {
           //     rspHeaders[key] = encodeURIComponent(rspHeaders[key]);
           //   }
           // }
-          if (!onlyAscii(rspHeaders[key])) {
+          if (!onlyLatin1(rspHeaders[key])) {
             // console.debug(`rspHeaders[key] needs encode: ${key}`);
             rspHeaders[key] = encodeURIComponent(rspHeaders[key]);
           }
@@ -267,11 +271,58 @@ const tryEncodeURI = (x: string) => {
   return encodeURI(x);
 };
 
-const tryEncodeUsernamePassword = (x: string) => {
-  if (onlyAscii(x)) {
+/**
+ * Convert a credential string into a 1-byte-per-UTF-8-octet binary string for
+ * `webdav`'s Basic Auth (`AuthType.Password`), whose underlying `base-64`
+ * encoder operates on Latin-1 code units (like `btoa`) without UTF-8 encoding.
+ *
+ * - Pure ASCII (`U+0000..U+007F`, including `@`, `$`, `:`, `!`, `#`, etc.) is
+ *   returned unchanged (UTF-8 and ASCII bytes are identical).
+ * - Non-ASCII characters — including Latin-1 Supplement (`U+0080..U+00FF` such
+ *   as `§`, `£`, `°`, `ä`, `ö`, `ü`, `ß`, `é`) as well as `> U+00FF` (`€`, CJK,
+ *   Emoji) — are encoded as UTF-8 bytes per RFC 7617 (#1038).
+ */
+export const encodeWebdavBasicAuthCredential = (x: string): string => {
+  if (onlyTrueAscii(x)) {
     return x;
   }
-  return unescape(encodeURIComponent(x));
+  const utf8Bytes = new TextEncoder().encode(x);
+  let binary = "";
+  for (let i = 0; i < utf8Bytes.length; i += 1) {
+    binary += String.fromCharCode(utf8Bytes[i]);
+  }
+  return binary;
+};
+
+/**
+ * Build `createClient` authentication options for `webdav`:
+ * - `basic` (`AuthType.Password`): pre-converts credentials to UTF-8 binary
+ *   strings for `base-64` per RFC 7617.
+ * - `digest` (`AuthType.Digest`): passes raw JS Unicode strings untouched,
+ *   because `webdav`'s internal `md5` implementation already encodes strings
+ *   as UTF-8 (pre-encoding would double-encode non-ASCII bytes and break HA1).
+ */
+export const buildWebdavClientAuthOptions = (
+  username: string,
+  password: string,
+  authType?: WebdavConfig["authType"]
+): {
+  username: string;
+  password: string;
+  authType: AuthType;
+} => {
+  if (authType === "digest") {
+    return {
+      username,
+      password,
+      authType: AuthType.Digest,
+    };
+  }
+  return {
+    username: encodeWebdavBasicAuthCredential(username),
+    password: encodeWebdavBasicAuthCredential(password),
+    authType: AuthType.Password,
+  };
 };
 
 const parseCustomHeaders = (x: string): Record<string, string> => {
@@ -367,13 +418,12 @@ export class FakeFsWebdav extends FakeFs {
       this.webdavConfig.password !== ""
     ) {
       return createClient(address, {
-        username: tryEncodeUsernamePassword(this.webdavConfig.username),
-        password: tryEncodeUsernamePassword(this.webdavConfig.password),
+        ...buildWebdavClientAuthOptions(
+          this.webdavConfig.username,
+          this.webdavConfig.password,
+          this.webdavConfig.authType
+        ),
         headers: headers,
-        authType:
-          this.webdavConfig.authType === "digest"
-            ? AuthType.Digest
-            : AuthType.Password,
       });
     } else {
       console.info("no password");
@@ -813,15 +863,14 @@ export class FakeFsWebdav extends FakeFs {
     console.debug(`tmpFolderName=${tmpFolderName}`);
 
     const clientForUpload = createClient(uploadServerAddress, {
-      username: tryEncodeUsernamePassword(this.webdavConfig.username),
-      password: tryEncodeUsernamePassword(this.webdavConfig.password),
+      ...buildWebdavClientAuthOptions(
+        this.webdavConfig.username,
+        this.webdavConfig.password,
+        this.webdavConfig.authType
+      ),
       headers: {
         "Cache-Control": "no-cache",
       },
-      authType:
-        this.webdavConfig.authType === "digest"
-          ? AuthType.Digest
-          : AuthType.Password,
     });
 
     // create folder
@@ -1027,15 +1076,14 @@ export class FakeFsWebdav extends FakeFs {
       const segs = remoteKey.split("/");
       const tmpFolderName = encodeURI(`${segs[segs.length - 1]}`);
       const clientForUpload = createClient(this.nextcloudUploadServerAddress, {
-        username: tryEncodeUsernamePassword(this.webdavConfig.username),
-        password: tryEncodeUsernamePassword(this.webdavConfig.password),
+        ...buildWebdavClientAuthOptions(
+          this.webdavConfig.username,
+          this.webdavConfig.password,
+          this.webdavConfig.authType
+        ),
         headers: {
           "Cache-Control": "no-cache",
         },
-        authType:
-          this.webdavConfig.authType === "digest"
-            ? AuthType.Digest
-            : AuthType.Password,
       });
 
       await this.withRetry(async () => {
