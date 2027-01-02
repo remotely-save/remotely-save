@@ -244,18 +244,28 @@
 }
 
 /* Mobile & Obsidian 1.12+ UI layout compatibility (#1161, #1168, #1173) */
-.setting-item-control input[type="text"],
-.setting-item-control input[type="password"] {
+.remotely-save-settings-container {
+  overflow-wrap: break-word;
+}
+
+.remotely-save-settings-container .setting-item-control input[type="text"],
+.remotely-save-settings-container .setting-item-control input[type="password"] {
   min-width: 10em;
 }
 
-.modal-content a {
+.remotely-save-modal .modal-content a,
+.remotely-save-modal-content a {
   word-break: break-all;
 }
 
-.is-mobile .modal-content {
-  max-height: 75dvh;
+.is-mobile .remotely-save-auth-modal .modal-content,
+.is-mobile .remotely-save-auth-modal-content {
+  max-height: 80dvh;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+.is-mobile .remotely-save-auth-modal:focus-within .modal-content,
+.is-mobile .remotely-save-auth-modal-content:focus-within {
   padding-bottom: 35vh;
 }

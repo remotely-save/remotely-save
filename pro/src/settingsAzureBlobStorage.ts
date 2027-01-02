@@ -3,7 +3,7 @@ import { type App, Modal, Notice, Setting } from "obsidian";
 import { getClient } from "../../src/fsGetter";
 import type { TransItemType } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
-import { stringToFragment } from "../../src/misc";
+import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { wrapTextWithPasswordHide } from "../../src/settings";
 import {
   DEFAULT_AZUREBLOBSTORAGE_CONFIG,
@@ -20,6 +20,7 @@ class ChangeAzureBlobStorageRemotePrefixModal extends Modal {
   }
 
   onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {

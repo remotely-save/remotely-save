@@ -533,6 +533,29 @@ export const stringToFragment = (string: string) => {
 export const delay = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+export const markRemotelySaveModal = (
+  modal: { modalEl?: HTMLElement; contentEl?: HTMLElement },
+  opts?: { authInput?: boolean }
+) => {
+  modal.modalEl?.classList?.add("remotely-save-modal");
+  modal.contentEl?.classList?.add("remotely-save-modal-content");
+  if (opts?.authInput) {
+    modal.modalEl?.classList?.add("remotely-save-auth-modal");
+    modal.contentEl?.classList?.add("remotely-save-auth-modal-content");
+    modal.contentEl?.addEventListener?.("focusin", (evt: Event) => {
+      const target = evt.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA")
+      ) {
+        setTimeout(() => {
+          target.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        }, 250);
+      }
+    });
+  }
+};
+
 /**
  * https://forum.obsidian.md/t/css-to-show-status-bar-on-mobile-devices/77185
  * @param op
@@ -547,71 +570,9 @@ export const changeMobileStatusBar = (
 
   const statusbar = document.querySelector(
     ".is-mobile .app-container .status-bar"
-  ) as HTMLElement | undefined;
+  ) as HTMLElement | null;
 
-  if (appContainer === undefined || statusbar === undefined) {
-    // give up, exit
-    console.warn(`give up watching appContainer for statusbar`);
-    console.warn(`appContainer=${appContainer}, statusbar=${statusbar}`);
-    return undefined;
-  }
-
-  if (op === "enable") {
-    const syncMobileBarPosition = () => {
-      const vp = window.visualViewport;
-      if (vp && vp.height < window.innerHeight * 0.8) {
-        // Hide experimental mobile status bar while virtual keyboard is open (#1098)
-        statusbar.style.setProperty("display", "none");
-        return;
-      }
-      const bar =
-        (document.querySelector(".mobile-toolbar") as HTMLElement | null) ??
-        (document.querySelector(".mobile-navbar") as HTMLElement | null);
-      statusbar.style.setProperty("display", "flex");
-      if (bar) {
-        const height = window.getComputedStyle(bar).getPropertyValue("height");
-        if (height && height !== "0px") {
-          statusbar.style.setProperty("margin-bottom", height);
-        }
-      }
-    };
-
-    const callback = async (
-      mutationList: MutationRecord[],
-      observer: MutationObserver
-    ) => {
-      for (const mutation of mutationList) {
-        if (mutation.type === "childList" && mutation.addedNodes.length > 0) {
-          const k = mutation.addedNodes[0];
-          if (
-            k instanceof HTMLElement &&
-            (k.classList.contains("mobile-navbar") ||
-              k.classList.contains("mobile-toolbar"))
-          ) {
-            await delay(300);
-            syncMobileBarPosition();
-          }
-        }
-      }
-    };
-    const observer = new MutationObserver(callback);
-    observer.observe(appContainer, {
-      attributes: false,
-      childList: true,
-      characterData: false,
-      subtree: false,
-    });
-    window.visualViewport?.addEventListener("resize", syncMobileBarPosition);
-    (observer as any)._rsViewportHandler = syncMobileBarPosition;
-
-    try {
-      syncMobileBarPosition();
-    } catch (e) {
-      // skip
-    }
-
-    return observer;
-  } else {
+  if (op === "disable") {
     if (oldAppContainerObserver !== undefined) {
       console.debug(`disconnect oldAppContainerObserver`);
       const vpHandler = (oldAppContainerObserver as any)._rsViewportHandler;
@@ -622,10 +583,74 @@ export const changeMobileStatusBar = (
       // biome-ignore lint/style/noParameterAssign: we want gc
       oldAppContainerObserver = undefined;
     }
-    statusbar.style.removeProperty("display");
-    statusbar.style.removeProperty("margin-bottom");
+    if (statusbar) {
+      statusbar.style.removeProperty("display");
+      statusbar.style.removeProperty("margin-bottom");
+    }
     return undefined;
   }
+
+  if (!appContainer || !statusbar) {
+    // give up, exit
+    console.warn(`give up watching appContainer for statusbar`);
+    console.warn(`appContainer=${appContainer}, statusbar=${statusbar}`);
+    return undefined;
+  }
+
+  const syncMobileBarPosition = () => {
+    const vp = window.visualViewport;
+    if (vp && vp.height < window.innerHeight * 0.8) {
+      // Hide experimental mobile status bar while virtual keyboard is open (#1098)
+      statusbar.style.setProperty("display", "none");
+      return;
+    }
+    const bar =
+      (document.querySelector(".mobile-toolbar") as HTMLElement | null) ??
+      (document.querySelector(".mobile-navbar") as HTMLElement | null);
+    statusbar.style.setProperty("display", "flex");
+    if (bar) {
+      const height = window.getComputedStyle(bar).getPropertyValue("height");
+      if (height && height !== "0px") {
+        statusbar.style.setProperty("margin-bottom", height);
+      }
+    }
+  };
+
+  const callback = async (
+    mutationList: MutationRecord[],
+    observer: MutationObserver
+  ) => {
+    for (const mutation of mutationList) {
+      if (mutation.type === "childList" && mutation.addedNodes.length > 0) {
+        const k = mutation.addedNodes[0];
+        if (
+          k instanceof HTMLElement &&
+          (k.classList.contains("mobile-navbar") ||
+            k.classList.contains("mobile-toolbar"))
+        ) {
+          await delay(300);
+          syncMobileBarPosition();
+        }
+      }
+    }
+  };
+  const observer = new MutationObserver(callback);
+  observer.observe(appContainer, {
+    attributes: false,
+    childList: true,
+    characterData: false,
+    subtree: false,
+  });
+  window.visualViewport?.addEventListener("resize", syncMobileBarPosition);
+  (observer as any)._rsViewportHandler = syncMobileBarPosition;
+
+  try {
+    syncMobileBarPosition();
+  } catch (e) {
+    // skip
+  }
+
+  return observer;
 };
 
 /**

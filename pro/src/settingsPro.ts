@@ -3,7 +3,7 @@ import { type App, Modal, Notice, Setting } from "obsidian";
 import { features } from "process";
 import type { TransItemType } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
-import { stringToFragment } from "../../src/misc";
+import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import {
   DEFAULT_PRO_CONFIG,
   generateAuthUrlAndCodeVerifierChallenge,
@@ -44,6 +44,7 @@ export class ProAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this, { authInput: true });
     const { contentEl } = this;
 
     const { authUrl, codeVerifier, codeChallenge } =
@@ -200,6 +201,7 @@ export class ProRevokeAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
     const t = this.t;
 

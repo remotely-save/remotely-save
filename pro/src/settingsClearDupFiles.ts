@@ -2,7 +2,7 @@ import { type App, Modal, Notice, Setting } from "obsidian";
 import { FakeFsLocal } from "../../src/fsLocal";
 import type { TransItemType } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
-import { stringToFragment } from "../../src/misc";
+import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { clearDupFiles, getDupFiles } from "./clearDupFiles";
 
 class ClearDupFilesModal extends Modal {
@@ -25,6 +25,7 @@ class ClearDupFilesModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const t = this.t;
     const { contentEl } = this;
 

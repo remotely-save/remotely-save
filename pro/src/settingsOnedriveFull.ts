@@ -3,7 +3,7 @@ import { type App, Modal, Notice, Platform, Setting } from "obsidian";
 import { getClient } from "../../src/fsGetter";
 import type { TransItemType } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
-import { stringToFragment } from "../../src/misc";
+import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { ChangeRemoteBaseDirModal } from "../../src/settings";
 import {
   DEFAULT_ONEDRIVEFULL_CONFIG,
@@ -31,6 +31,7 @@ export class OnedriveFullAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const { authUrl, verifier } = await getAuthUrlAndVerifierOnedriveFull(
@@ -102,6 +103,7 @@ export class OnedriveFullRevokeAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
     const t = (x: TransItemType, vars?: any) => {
       return this.plugin.i18n.t(x, vars);

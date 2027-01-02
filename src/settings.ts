@@ -65,6 +65,7 @@ import type RemotelySavePlugin from "./main"; // unavoidable
 import {
   changeMobileStatusBar,
   checkHasSpecialCharForDir,
+  markRemotelySaveModal,
   stringToFragment,
 } from "./misc";
 import { DEFAULT_PROFILER_CONFIG } from "./profiler";
@@ -86,6 +87,7 @@ class PasswordModal extends Modal {
   }
 
   onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -164,6 +166,7 @@ class EncryptionMethodModal extends Modal {
   }
 
   onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -212,6 +215,7 @@ export class ChangeRemoteBaseDirModal extends Modal {
   }
 
   onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -303,6 +307,7 @@ class ChangeS3RemotePrefixModal extends Modal {
   }
 
   onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -391,6 +396,7 @@ class DropboxAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this, { authInput: true });
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -566,6 +572,7 @@ export class OnedriveAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const { authUrl, verifier } = await getAuthUrlAndVerifierOnedrive(
@@ -637,6 +644,7 @@ export class OnedriveRevokeAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
     const t = (x: TransItemType, vars?: any) => {
       return this.plugin.i18n.t(x, vars);
@@ -704,6 +712,7 @@ class SyncConfigDirModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -753,6 +762,7 @@ class ExportSettingsQrCodeModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
 
     const t = (x: TransItemType, vars?: any) => {
@@ -843,6 +853,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
 
   display(): void {
     const { containerEl } = this;
+    containerEl.classList?.add("remotely-save-settings-container");
     containerEl.style.setProperty("overflow-wrap", "break-word");
 
     containerEl.empty();
@@ -3047,6 +3058,8 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
 
   hide() {
     const { containerEl } = this;
+    containerEl.classList?.remove("remotely-save-settings-container");
+    containerEl.style?.removeProperty("overflow-wrap");
     containerEl.empty();
     super.hide();
   }

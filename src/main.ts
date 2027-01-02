@@ -1337,7 +1337,7 @@ export default class RemotelySavePlugin extends Plugin {
     console.info(`unloading plugin ${this.manifest.id}`);
     this.syncRibbon = undefined;
     if (this.appContainerObserver !== undefined) {
-      this.appContainerObserver.disconnect();
+      changeMobileStatusBar("disable", this.appContainerObserver);
       this.appContainerObserver = undefined;
     }
     if (this.oauth2Info !== undefined) {

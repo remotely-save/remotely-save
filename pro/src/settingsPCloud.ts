@@ -3,7 +3,7 @@ import { type App, Modal, Notice, Setting } from "obsidian";
 import { getClient } from "../../src/fsGetter";
 import type { TransItemType } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
-import { stringToFragment } from "../../src/misc";
+import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { ChangeRemoteBaseDirModal } from "../../src/settings";
 import { DEFAULT_PCLOUD_CONFIG, generateAuthUrl } from "./fsPCloud";
 
@@ -30,6 +30,7 @@ class PCloudAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const { contentEl } = this;
     const t = this.t;
 
@@ -83,6 +84,7 @@ class PCloudRevokeAuthModal extends Modal {
   }
 
   async onOpen() {
+    markRemotelySaveModal(this);
     const t = this.t;
     const { contentEl } = this;
 

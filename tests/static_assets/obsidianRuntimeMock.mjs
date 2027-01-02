@@ -321,13 +321,30 @@ export class PluginSettingTab {
   constructor(app, plugin) {
     this.app = app;
     this.plugin = plugin;
+    this.containerEl = {
+      empty() {},
+      createEl() {},
+      createDiv() {},
+      classList: { add() {}, remove() {} },
+      style: { setProperty() {}, removeProperty() {} },
+    };
   }
+  hide() {}
 }
 
 export class Modal {
   constructor(app) {
     this.app = app;
-    this.contentEl = { empty() {}, createEl() {}, createDiv() {} };
+    this.modalEl = {
+      classList: { add() {}, remove() {} },
+    };
+    this.contentEl = {
+      empty() {},
+      createEl() {},
+      createDiv() {},
+      addEventListener() {},
+      classList: { add() {}, remove() {} },
+    };
   }
   open() {}
   close() {}
