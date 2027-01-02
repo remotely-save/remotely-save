@@ -18,8 +18,6 @@ import {
   FetchHttpHandler,
   type FetchHttpHandlerOptions,
 } from "@smithy/fetch-http-handler";
-// @ts-ignore
-import { requestTimeout } from "@smithy/fetch-http-handler/dist-es/request-timeout";
 import { type HttpRequest, HttpResponse } from "@smithy/protocol-http";
 import { buildQueryString } from "@smithy/querystring-builder";
 // biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
@@ -44,6 +42,32 @@ import { FakeFs } from "./fsAll";
  * that is released under Apache 2 License.
  * But this uses Obsidian requestUrl instead.
  */
+function createObsRequestTimeout(timeoutInMs?: number): {
+  promise: Promise<never>;
+  cancel: () => void;
+} {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<never>((_resolve, reject) => {
+    if (timeoutInMs && timeoutInMs > 0) {
+      timeoutId = setTimeout(() => {
+        const timeoutError = new Error(
+          `Request did not complete within ${timeoutInMs} ms`
+        );
+        timeoutError.name = "TimeoutError";
+        reject(timeoutError);
+      }, timeoutInMs);
+    }
+  });
+  return {
+    promise,
+    cancel: () => {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+    },
+  };
+}
+
 class ObsHttpHandler extends FetchHttpHandler {
   requestTimeoutInMs: number | undefined;
   reverseProxyNoSignUrl: string | undefined;
@@ -99,7 +123,9 @@ class ObsHttpHandler extends FetchHttpHandler {
     }
 
     let contentType: string | undefined = undefined;
-    if (transformedHeaders["content-type"] !== undefined) {
+    if (body === undefined) {
+      delete transformedHeaders["content-type"];
+    } else if (transformedHeaders["content-type"] !== undefined) {
       contentType = transformedHeaders["content-type"];
     }
 
@@ -116,7 +142,8 @@ class ObsHttpHandler extends FetchHttpHandler {
       contentType: contentType,
     };
 
-    const raceOfPromises = [
+    const timeoutGuard = createObsRequestTimeout(this.requestTimeoutInMs);
+    const raceOfPromises: Promise<{ response: HttpResponse }>[] = [
       requestUrl(param).then((rsp) => {
         const headers = rsp.headers;
         const headersLower: Record<string, string> = {};
@@ -137,12 +164,12 @@ class ObsHttpHandler extends FetchHttpHandler {
           }),
         };
       }),
-      requestTimeout(this.requestTimeoutInMs),
+      timeoutGuard.promise,
     ];
 
     if (abortSignal) {
       raceOfPromises.push(
-        new Promise<never>((resolve, reject) => {
+        new Promise<never>((_resolve, reject) => {
           abortSignal.onabort = () => {
             const abortError = new Error("Request aborted");
             abortError.name = "AbortError";
@@ -151,7 +178,11 @@ class ObsHttpHandler extends FetchHttpHandler {
         })
       );
     }
-    return Promise.race(raceOfPromises);
+    try {
+      return await Promise.race(raceOfPromises);
+    } finally {
+      timeoutGuard.cancel();
+    }
   }
 }
 

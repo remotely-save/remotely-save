@@ -665,8 +665,8 @@ export class FakeFsOnedrive extends FakeFs {
     return await requestJsonByObsidian({
       url: theUrl,
       method: "GET",
-      contentType: "application/json",
       headers: {
+        Accept: "application/json",
         Authorization: `Bearer ${await this.authGetter.getAccessToken()}`,
         "Cache-Control": "no-cache",
       },

@@ -23,7 +23,7 @@ const DEFAULT_KOOFR_CLIENT_SECRET = process.env.KOOFR_CLIENT_SECRET || "";
 
 module.exports = {
   entry: "./src/main.ts",
-  target: "web",
+  target: ["web", "es2020"],
   output: {
     filename: "main.js",
     path: __dirname,
@@ -95,6 +95,11 @@ module.exports = {
   resolve: {
     extensions: [".tsx", ".ts", ".js"],
     mainFields: ["browser", "module", "main"],
+    alias: {
+      "@aws-sdk/signature-v4-crt": false,
+      "@aws-sdk/signature-v4a": false,
+      electron: false,
+    },
     fallback: {
       // assert: require.resolve("assert"),
       // buffer: require.resolve("buffer/"),
@@ -122,7 +127,7 @@ module.exports = {
       tls: false,
       // tty: require.resolve("tty-browserify"),
       url: require.resolve("url/"),
-      // util: require.resolve("util"),
+      util: require.resolve("util/"),
       // vm: require.resolve("vm-browserify"),
       vm: false,
       // zlib: require.resolve("browserify-zlib"),
@@ -133,6 +138,14 @@ module.exports = {
   },
   optimization: {
     minimize: true,
-    minimizer: [new TerserPlugin({ extractComments: false })],
+    minimizer: [
+      new TerserPlugin({
+        minify: TerserPlugin.esbuildMinify,
+        terserOptions: {
+          target: "es2020",
+        },
+        extractComments: false,
+      }),
+    ],
   },
 };
