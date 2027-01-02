@@ -15,9 +15,6 @@
     "importHelpers": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "paths": {
-      "node-diff3": ["./node_modules/node-diff3/index.d.ts"]
-    },
     "lib": ["dom", "es2020", "scripthost", "webworker"]
   },
   "include": ["src/global.d.ts", "**/*.ts"]
