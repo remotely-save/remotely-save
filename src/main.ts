@@ -131,6 +131,7 @@ export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   // vaultRandomID: "", // deprecated
   autoRunEveryMilliseconds: -1,
   initRunAfterMilliseconds: -1,
+  notifyOnInitSync: false,
   syncOnSaveAfterMilliseconds: -1,
   agreeToUploadExtraMetadata: true, // as of 20240106, it's safe to assume every new user agrees with this
   concurrency: 5,
@@ -214,6 +215,17 @@ const getStatusBarShortMsgFromSyncSource = (
 };
 
 export const SYNC_ON_SAVE_MIN_DELAY_MS = 3000;
+
+export const shouldShowSyncNotice = (
+  triggerSource: SyncTriggerSourceType,
+  notifyOnInitSync = false
+): boolean => {
+  return (
+    triggerSource === "manual" ||
+    triggerSource === "dry" ||
+    (triggerSource === "auto_once_init" && notifyOnInitSync === true)
+  );
+};
 
 export const resolveSyncOnSaveDelayMs = (
   rawVal: number | null | undefined
@@ -307,7 +319,7 @@ export default class RemotelySavePlugin extends Plugin {
       msg: string,
       timeout?: number
     ) => {
-      if (s === "manual" || s === "dry") {
+      if (shouldShowSyncNotice(s, this.settings.notifyOnInitSync ?? false)) {
         new Notice(msg, timeout);
       }
     };
@@ -1452,6 +1464,9 @@ export default class RemotelySavePlugin extends Plugin {
     }
     if (this.settings.enableStatusBarInfo === undefined) {
       this.settings.enableStatusBarInfo = true;
+    }
+    if (this.settings.notifyOnInitSync === undefined) {
+      this.settings.notifyOnInitSync = false;
     }
     if (this.settings.syncOnSaveAfterMilliseconds === undefined) {
       this.settings.syncOnSaveAfterMilliseconds = -1;

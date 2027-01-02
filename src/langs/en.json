@@ -141,6 +141,8 @@
   "settings_runoncestartup_1sec": "sync once after 1 second of start up",
   "settings_runoncestartup_10sec": "sync once after 10 seconds of start up",
   "settings_runoncestartup_30sec": "sync once after 30 seconds of start up",
+  "settings_notifyoninitsync": "Notify On Startup Auto Sync",
+  "settings_notifyoninitsync_desc": "Show start, completion, and error notifications when \"Run Once On Start Up Automatically\" runs (helpful on mobile devices where the status bar is hidden).",
   "settings_synconsave": "Sync On Save (experimental)",
   "settings_synconsave_desc": "Trigger a sync after file edits pause for the selected idle delay.",
   "settings_synconsave_disable": "Disable (default)",

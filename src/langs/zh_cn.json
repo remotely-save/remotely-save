@@ -140,6 +140,8 @@
   "settings_runoncestartup_1sec": "启动后第 1 秒运行一次",
   "settings_runoncestartup_10sec": "启动后第 10 秒运行一次",
   "settings_runoncestartup_30sec": "启动后第 30 秒运行一次",
+  "settings_notifyoninitsync": "启动自动同步时显示通知",
+  "settings_notifyoninitsync_desc": "当“启动后自动运行一次”触发同步时，弹出开始、完成及错误提示通知（适合默认无状态栏的移动设备）。",
   "settings_synconsave": "保存时同步（实验性质）",
   "settings_synconsave_desc": "检测到当前文件修改保存并停止输入达到设定的静默延迟后，自动尝试同步。请注意，同步是一个较重的操作，可能会影响耗电量。",
   "settings_synconsave_disable": "关闭（默认）",

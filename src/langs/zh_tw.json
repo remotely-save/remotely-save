@@ -139,6 +139,8 @@
   "settings_runoncestartup_1sec": "啟動後第 1 秒執行一次",
   "settings_runoncestartup_10sec": "啟動後第 10 秒執行一次",
   "settings_runoncestartup_30sec": "啟動後第 30 秒執行一次",
+  "settings_notifyoninitsync": "啟動自動同步時顯示通知",
+  "settings_notifyoninitsync_desc": "當「啟動後自動執行一次」觸發同步時，彈出開始、完成及錯誤提示通知（適合預設無狀態列的行動裝置）。",
   "settings_synconsave": "儲存時同步（實驗性質）",
   "settings_synconsave_desc": "偵測到目前檔案修改儲存並停止輸入達到設定的靜默延遲後，自動嘗試同步。請注意，同步是一個較重的操作，可能會影響耗電量。",
   "settings_synconsave_disable": "關閉（預設）",

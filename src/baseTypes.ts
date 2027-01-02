@@ -165,6 +165,7 @@ export interface RemotelySavePluginSettings {
   currLogLevel?: string;
   autoRunEveryMilliseconds?: number;
   initRunAfterMilliseconds?: number;
+  notifyOnInitSync?: boolean;
   syncOnSaveAfterMilliseconds?: number;
 
   concurrency?: number;

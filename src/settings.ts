@@ -2188,6 +2188,18 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
       });
 
     new Setting(basicDiv)
+      .setName(t("settings_notifyoninitsync"))
+      .setDesc(t("settings_notifyoninitsync_desc"))
+      .addToggle((toggle) => {
+        toggle
+          .setValue(this.plugin.settings.notifyOnInitSync ?? false)
+          .onChange(async (val) => {
+            this.plugin.settings.notifyOnInitSync = val;
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(basicDiv)
       .setName(t("settings_synconsave"))
       .setDesc(t("settings_synconsave_desc"))
       .addDropdown((dropdown) => {
