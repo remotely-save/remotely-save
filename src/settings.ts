@@ -61,7 +61,10 @@ import {
   upsertLastFailedSyncTimeByVault,
   upsertLastSuccessSyncTimeByVault,
 } from "./localdb";
-import type RemotelySavePlugin from "./main"; // unavoidable
+import type {
+   default as RemotelySavePlugin,
+} from "./main";
+import { resolveSyncOnSaveDelayMs } from "./main"; // unavoidable
 import {
   changeMobileStatusBar,
   checkHasSpecialCharForDir,
@@ -2189,20 +2192,38 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
       .setDesc(t("settings_synconsave_desc"))
       .addDropdown((dropdown) => {
         dropdown.addOption("-1", t("settings_synconsave_disable"));
-        dropdown.addOption("1000", t("settings_synconsave_enable"));
-        // for backward compatibility, we need to use a number representing seconds
-        let syncOnSaveEnabled = false;
-        if ((this.plugin.settings.syncOnSaveAfterMilliseconds ?? -1) > 0) {
-          syncOnSaveEnabled = true;
+        dropdown.addOption("3000", t("settings_synconsave_3sec"));
+        dropdown.addOption("5000", t("settings_synconsave_5sec"));
+        dropdown.addOption("10000", t("settings_synconsave_10sec"));
+        dropdown.addOption("30000", t("settings_synconsave_30sec"));
+        dropdown.addOption("60000", t("settings_synconsave_60sec"));
+
+        const resolvedDelay = resolveSyncOnSaveDelayMs(
+          this.plugin.settings.syncOnSaveAfterMilliseconds
+        );
+        const presetValues = new Set([
+          "-1",
+          "3000",
+          "5000",
+          "10000",
+          "30000",
+          "60000",
+        ]);
+        const selectedVal = `${resolvedDelay}`;
+        if (!presetValues.has(selectedVal) && resolvedDelay > 0) {
+          dropdown.addOption(
+            selectedVal,
+            `${Math.round(resolvedDelay / 1000)}s`
+          );
         }
-        dropdown
-          .setValue(`${syncOnSaveEnabled ? "1000" : "-1"}`)
-          .onChange(async (val: string) => {
-            this.plugin.settings.syncOnSaveAfterMilliseconds =
-              Number.parseInt(val);
-            await this.plugin.saveSettings();
-            this.plugin.toggleSyncOnSaveIfSet();
-          });
+        dropdown.setValue(selectedVal).onChange(async (val: string) => {
+          this.plugin.settings.syncOnSaveAfterMilliseconds = Number.parseInt(
+            val,
+            10
+          );
+          await this.plugin.saveSettings();
+          this.plugin.toggleSyncOnSaveIfSet();
+        });
       });
 
     new Setting(basicDiv)

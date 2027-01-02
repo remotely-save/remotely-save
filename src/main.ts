@@ -1,7 +1,7 @@
 // biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
 import AggregateError from "aggregate-error";
 import cloneDeep from "lodash/cloneDeep";
-import throttle from "lodash/throttle";
+import debounce from "lodash/debounce";
 import { FileText, RefreshCcw, RotateCcw, createElement } from "lucide";
 import {
   Events,
@@ -213,11 +213,28 @@ const getStatusBarShortMsgFromSyncSource = (
   }
 };
 
+export const SYNC_ON_SAVE_MIN_DELAY_MS = 3000;
+
+export const resolveSyncOnSaveDelayMs = (
+  rawVal: number | null | undefined
+): number => {
+  if (
+    rawVal === undefined ||
+    rawVal === null ||
+    Number.isNaN(rawVal) ||
+    rawVal <= 0
+  ) {
+    return -1;
+  }
+  return Math.max(SYNC_ON_SAVE_MIN_DELAY_MS, rawVal);
+};
+
 export default class RemotelySavePlugin extends Plugin {
   settings!: RemotelySavePluginSettings;
   db!: InternalDBs;
   isSyncing!: boolean;
   hasPendingSyncOnSave!: boolean;
+  _syncOnSaveDebounced?: ReturnType<typeof debounce>;
   statusBarElement!: HTMLSpanElement;
   oauth2Info!: OAuth2Info;
   currLogLevel!: string;
@@ -1335,6 +1352,7 @@ export default class RemotelySavePlugin extends Plugin {
 
   async onunload() {
     console.info(`unloading plugin ${this.manifest.id}`);
+    this._detachSyncOnSaveListeners();
     this.syncRibbon = undefined;
     if (this.appContainerObserver !== undefined) {
       changeMobileStatusBar("disable", this.appContainerObserver);
@@ -1822,6 +1840,7 @@ export default class RemotelySavePlugin extends Plugin {
 
       if (
         caller === "SYNC" ||
+        this.hasPendingSyncOnSave ||
         (caller === "FILE_CHANGES" &&
           lastModified > (lastSuccessSyncMillis ?? 1))
       ) {
@@ -1849,44 +1868,60 @@ export default class RemotelySavePlugin extends Plugin {
   }
 
   _syncOnSaveEvent1 = () => {
-    this._checkCurrFileModified("SYNC");
+    if (!this.hasPendingSyncOnSave) {
+      return;
+    }
+    if (this._syncOnSaveDebounced !== undefined) {
+      this._syncOnSaveDebounced();
+    } else {
+      void this._checkCurrFileModified("SYNC");
+    }
   };
 
-  _syncOnSaveEvent2 = throttle(
-    async () => {
-      await this._checkCurrFileModified("FILE_CHANGES");
-    },
-    1000 * 3,
-    {
-      leading: false,
-      trailing: true,
+  _detachSyncOnSaveListeners() {
+    this.syncEvent?.off("SYNC_DONE", this._syncOnSaveEvent1);
+    if (this._syncOnSaveDebounced !== undefined) {
+      this._syncOnSaveDebounced.cancel();
+      this.app.vault.off("modify", this._syncOnSaveDebounced);
+      this.app.vault.off("create", this._syncOnSaveDebounced);
+      this.app.vault.off("delete", this._syncOnSaveDebounced);
+      this.app.vault.off("rename", this._syncOnSaveDebounced);
+      this._syncOnSaveDebounced = undefined;
     }
-  );
+  }
 
   toggleSyncOnSaveIfSet() {
-    if (
-      this.settings.syncOnSaveAfterMilliseconds !== undefined &&
-      this.settings.syncOnSaveAfterMilliseconds !== null &&
-      this.settings.syncOnSaveAfterMilliseconds > 0
-    ) {
+    this._detachSyncOnSaveListeners();
+    const delayMs = resolveSyncOnSaveDelayMs(
+      this.settings.syncOnSaveAfterMilliseconds
+    );
+    if (delayMs > 0) {
+      const debouncedFn = debounce(
+        async () => {
+          await this._checkCurrFileModified("FILE_CHANGES");
+        },
+        delayMs,
+        {
+          leading: false,
+          trailing: true,
+        }
+      );
+      this._syncOnSaveDebounced = debouncedFn;
       this.app.workspace.onLayoutReady(() => {
+        if (this._syncOnSaveDebounced !== debouncedFn) {
+          return;
+        }
         // listen to sync done
         this.registerEvent(
           this.syncEvent?.on("SYNC_DONE", this._syncOnSaveEvent1)!
         );
 
-        // listen to current file save changes
-        this.registerEvent(this.app.vault.on("modify", this._syncOnSaveEvent2));
-        this.registerEvent(this.app.vault.on("create", this._syncOnSaveEvent2));
-        this.registerEvent(this.app.vault.on("delete", this._syncOnSaveEvent2));
-        this.registerEvent(this.app.vault.on("rename", this._syncOnSaveEvent2));
+        // listen to file save changes with idle debounce
+        this.registerEvent(this.app.vault.on("modify", debouncedFn));
+        this.registerEvent(this.app.vault.on("create", debouncedFn));
+        this.registerEvent(this.app.vault.on("delete", debouncedFn));
+        this.registerEvent(this.app.vault.on("rename", debouncedFn));
       });
-    } else {
-      this.syncEvent?.off("SYNC_DONE", this._syncOnSaveEvent1);
-      this.app.vault.off("modify", this._syncOnSaveEvent2);
-      this.app.vault.off("create", this._syncOnSaveEvent2);
-      this.app.vault.off("delete", this._syncOnSaveEvent2);
-      this.app.vault.off("rename", this._syncOnSaveEvent2);
     }
   }
 
