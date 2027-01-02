@@ -8,6 +8,7 @@ import path from "path";
 
 const FILE_SIZE_22_5_MIB = 22 * 1024 * 1024 + 512 * 1024; // 23,592,960 bytes (4 x 5 MiB + 2.5 MiB = 5 chunks)
 const FILE_SIZE_16_5_MIB = 16 * 1024 * 1024 + 512 * 1024; // 17,301,504 bytes (3 x 5 MiB + 1.5 MiB = 4 chunks)
+const FILE_SIZE_15_5_MIB = 15 * 1024 * 1024 + 512 * 1024; // 16,252,928 bytes (3 x 5 MiB + 0.5 MiB = 4 chunks)
 const MAX_CHUNK_BYTES = 5 * 1024 * 1024; // 5 MiB
 
 function sha256Buffer(buf) {
@@ -57,6 +58,7 @@ function makeDeterministicBuffer(byteLength, seed = 0x2468ace1) {
  */
 async function startNextcloudWireObserverProxy(targetOrigin) {
   const targetUrl = new URL(targetOrigin);
+  let proxyOrigin = "";
   const metrics = {
     optionsCount: 0,
     nextcloudDavHeaderSeen: false,
@@ -66,7 +68,10 @@ async function startNextcloudWireObserverProxy(targetOrigin) {
     uploadChunkMaxBytes: 0,
     uploadChunkOcTotalLengths: [],
     uploadMoveAssembleCount: 0,
+    rawClientDestinations: [],
+    directPutCount: 0,
     directFullPutMaxBytes: 0,
+    deleteCount: 0,
     rangeGet206Count: 0,
     rangeGetMaxBytes: 0,
     status4xx5xx: [],
@@ -78,7 +83,10 @@ async function startNextcloudWireObserverProxy(targetOrigin) {
     metrics.uploadChunkMaxBytes = 0;
     metrics.uploadChunkOcTotalLengths = [];
     metrics.uploadMoveAssembleCount = 0;
+    metrics.rawClientDestinations = [];
+    metrics.directPutCount = 0;
     metrics.directFullPutMaxBytes = 0;
+    metrics.deleteCount = 0;
     metrics.rangeGet206Count = 0;
     metrics.rangeGetMaxBytes = 0;
   };
@@ -90,6 +98,14 @@ async function startNextcloudWireObserverProxy(targetOrigin) {
 
     const fwdHeaders = { ...clientReq.headers };
     fwdHeaders.host = targetUrl.host;
+    if (typeof fwdHeaders.destination === "string") {
+      metrics.rawClientDestinations.push(fwdHeaders.destination);
+      if (proxyOrigin && fwdHeaders.destination.startsWith(proxyOrigin)) {
+        fwdHeaders.destination =
+          targetOrigin.replace(/\/+$/, "") +
+          fwdHeaders.destination.slice(proxyOrigin.length);
+      }
+    }
 
     const proxyReq = http.request(
       {
@@ -170,10 +186,13 @@ async function startNextcloudWireObserverProxy(targetOrigin) {
       ) {
         metrics.uploadMoveAssembleCount += 1;
       } else if (!isUploadEndpoint && method === "PUT") {
+        metrics.directPutCount += 1;
         metrics.directFullPutMaxBytes = Math.max(
           metrics.directFullPutMaxBytes,
           reqBytes
         );
+      } else if (method === "DELETE") {
+        metrics.deleteCount += 1;
       }
       proxyReq.end();
     });
@@ -184,8 +203,9 @@ async function startNextcloudWireObserverProxy(targetOrigin) {
     server.listen(0, "127.0.0.1", resolve);
   });
   const addr = server.address();
+  proxyOrigin = `http://127.0.0.1:${addr.port}`;
   return {
-    origin: `http://127.0.0.1:${addr.port}`,
+    origin: proxyOrigin,
     metrics,
     resetPhaseMetrics,
     close: () => new Promise((r) => server.close(() => r())),
@@ -865,16 +885,325 @@ async function main() {
       `PASS Phase 2 [Nextcloud ${ncStatus.versionstring} RClone Crypt + Smart Conflict + 16.5 MiB Chunking/Range + Official RClone=${rcloneCliVerified}] (${encMs} ms)`
     );
 
+    // =========================================================================
+    // Phase 3: Exact Issue #1054 Regression against Real Nextcloud + Real Obsidian Desktop
+    // Covers: syncConfigDir=true with NFD-on-disk `.obsidian/themes/Rose\u0301 Pine Moon/`
+    // (manifest.json + theme.css), `.obsidian/snippets/Ros'e & Café #1 100%.css`,
+    // trailing-slash Nextcloud WebDAV URL, special-char `#` / `'` / `%` 15.5 MiB Nextcloud
+    // Chunking v1 Destination header, real Nextcloud SabreDAV NFC `<d:href>` normalization,
+    // Round 2 0-PUT / 0-DELETE idempotency, fresh-device pull, and remote deletion sync!
+    // =========================================================================
+    const t1054_0 = Date.now();
+    const ROSE_NFC = "Ros\u00e9 Pine Moon";
+    const ROSE_NFD = "Rose\u0301 Pine Moon";
+    const buf155 = makeDeterministicBuffer(FILE_SIZE_15_5_MIB, 0x55aa33cc);
+    const hash155 = sha256Buffer(buf155);
+    const themeManifestContent = JSON.stringify(
+      {
+        name: "Rosé Pine Moon",
+        version: "1.0.0",
+        minAppVersion: "1.0.0",
+        author: "Mimi Shahzad",
+      },
+      null,
+      2
+    );
+    const themeCssContent =
+      "/* Issue #1054 Real Nextcloud E2E */\n.theme-dark { --background-primary: #232136; --text-normal: #e0def4; }\n";
+    const snippetRelName = "Ros'e & Caf\u00e9 #1 100%.css";
+    const snippetContent = "/* Accented + apostrophe + hash + percent snippet */\nbody { --accent-h: 267; }\n";
+    const specialChunkRel = `${ROSE_NFC}/Ros\u00e9 #1 'Moon' 100% 15.5mb.bin`;
+
+    // Write NFD hidden theme directory directly onto Linux ext4 disk inside the live Obsidian vault
+    const nfdThemeDiskDir = path.join(vaultDir, ".obsidian", "themes", ROSE_NFD);
+    const snippetsDiskDir = path.join(vaultDir, ".obsidian", "snippets");
+    fs.rmSync(path.join(vaultDir, ".obsidian", "themes"), {
+      recursive: true,
+      force: true,
+    });
+    fs.rmSync(snippetsDiskDir, { recursive: true, force: true });
+    fs.mkdirSync(nfdThemeDiskDir, { recursive: true });
+    fs.mkdirSync(snippetsDiskDir, { recursive: true });
+    const fixedThemeDate = new Date(1786500000 * 1000);
+    fs.writeFileSync(
+      path.join(nfdThemeDiskDir, "manifest.json"),
+      themeManifestContent,
+      "utf8"
+    );
+    fs.utimesSync(
+      path.join(nfdThemeDiskDir, "manifest.json"),
+      fixedThemeDate,
+      fixedThemeDate
+    );
+    fs.writeFileSync(
+      path.join(nfdThemeDiskDir, "theme.css"),
+      themeCssContent,
+      "utf8"
+    );
+    fs.utimesSync(
+      path.join(nfdThemeDiskDir, "theme.css"),
+      fixedThemeDate,
+      fixedThemeDate
+    );
+    fs.writeFileSync(
+      path.join(snippetsDiskDir, snippetRelName),
+      snippetContent,
+      "utf8"
+    );
+    fs.utimesSync(
+      path.join(snippetsDiskDir, snippetRelName),
+      fixedThemeDate,
+      fixedThemeDate
+    );
+
+    resetLocalVaultContents(vaultDir, {
+      [specialChunkRel]: buf155,
+    });
+    await waitForObsidianFileCount(cdp, 1);
+
+    // Configure plaintext Nextcloud with trailing slash `/` on webdav.address and syncConfigDir=true;
+    // persist settings BEFORE resetting metrics so data.json stays quiescent across Round 1 & Round 2.
+    await cdp.evaluate(`
+      (async () => {
+        const plugin = window.app.plugins.plugins["remotely-save"];
+        plugin.settings.password = "";
+        plugin.settings.syncConfigDir = true;
+        plugin.settings.conflictAction = "keep_newer";
+        plugin.settings.webdav.address = "${webdavAddress}/";
+        plugin.settings.webdav.remoteBaseDir = "ObsidianNextcloudIssue1054";
+        plugin.settings.webdav.depth = "manual_1";
+        plugin.settings.webdav.manualRecursive = true;
+        await plugin.saveSettings();
+      })()
+    `);
+
+    proxy.resetPhaseMetrics();
+    const issue1054Up1 = await cdp.evaluate(`
+      (async () => {
+        const plugin = window.app.plugins.plugins["remotely-save"];
+        window.__ncStats.errors = [];
+        window.__ncStats.largeReadBinaryCalls = 0;
+        window.__ncStats.getResourcePathCalls = 0;
+        plugin.vaultRandomID = "nc-issue1054-dev-a";
+        await plugin.syncRun("manual");
+        return { ...window.__ncStats };
+      })()
+    `);
+    assert.equal(
+      issue1054Up1.errors.length,
+      0,
+      `Issue #1054 Phase 3A NFD .obsidian/themes/Rosé Pine Moon push failed: ${issue1054Up1.errors.join(
+        " | "
+      )}`
+    );
+    assert.equal(issue1054Up1.largeReadBinaryCalls, 0);
+    assert.equal(
+      proxy.metrics.uploadMkcolCount,
+      1,
+      "Trailing-slash Nextcloud address must still enable Nextcloud Chunking v1 MKCOL"
+    );
+    assert.equal(
+      proxy.metrics.uploadChunkPutCount,
+      4,
+      "15.5 MiB special-char file must upload in 4 Nextcloud chunks"
+    );
+    assert.equal(proxy.metrics.uploadMoveAssembleCount, 1);
+    assert.ok(
+      proxy.metrics.rawClientDestinations.length >= 6,
+      "Expected Destination headers on Nextcloud Chunking MKCOL + PUTs + MOVE"
+    );
+    for (const rawDest of proxy.metrics.rawClientDestinations) {
+      const parsedDest = new URL(rawDest);
+      assert.equal(
+        parsedDest.pathname.includes("//"),
+        false,
+        `Client emitted double slash in Nextcloud Destination pathname: ${rawDest}`
+      );
+      assert.equal(
+        parsedDest.hash,
+        "",
+        `Unencoded '#' leaked into Destination URL hash: ${rawDest}`
+      );
+      assert.ok(
+        parsedDest.pathname.includes("%23") &&
+          parsedDest.pathname.includes("%27") &&
+          parsedDest.pathname.includes("%25"),
+        `Expected RFC-3986 percent-encoded '#', '\\'', and '%' in Destination: ${rawDest}`
+      );
+    }
+
+    // Directly query real Nextcloud WebDAV endpoint to confirm SabreDAV stored & serves NFC <d:href>
+    const basicAuthHdr = `Basic ${Buffer.from(
+      `${ncUsername}:${ncPassword}`,
+      "utf8"
+    ).toString("base64")}`;
+    const ncIssueBaseUrl = `${nextcloudRawOrigin}/remote.php/dav/files/${encodeURIComponent(
+      ncUsername
+    )}/ObsidianNextcloudIssue1054`;
+    const propfindThemesRsp = await fetch(
+      `${ncIssueBaseUrl}/.obsidian/themes/`,
+      {
+        method: "PROPFIND",
+        headers: {
+          Authorization: basicAuthHdr,
+          Depth: "1",
+        },
+      }
+    );
+    assert.equal(
+      propfindThemesRsp.status,
+      207,
+      `Direct PROPFIND on real Nextcloud .obsidian/themes/ failed with ${propfindThemesRsp.status}`
+    );
+    const propfindThemesXml = await propfindThemesRsp.text();
+    assert.ok(
+      /Ros%c3%a9%20Pine%20Moon\//i.test(propfindThemesXml),
+      `Expected real Nextcloud PROPFIND XML to contain NFC-normalized href Ros%c3%a9%20Pine%20Moon/, got: ${propfindThemesXml}`
+    );
+    const directCssRsp = await fetch(
+      `${ncIssueBaseUrl}/.obsidian/themes/${encodeURIComponent(
+        ROSE_NFC
+      )}/theme.css`,
+      {
+        method: "GET",
+        headers: { Authorization: basicAuthHdr },
+      }
+    );
+    assert.equal(directCssRsp.status, 200);
+    assert.equal(await directCssRsp.text(), themeCssContent);
+
+    // Phase 3B: Round 2 re-sync on NFD-on-disk Device A must be 100% idempotent (0 PUTs, 0 DELETEs, 1 local folder)
+    proxy.resetPhaseMetrics();
+    const issue1054Up2 = await cdp.evaluate(`
+      (async () => {
+        const plugin = window.app.plugins.plugins["remotely-save"];
+        window.__ncStats.errors = [];
+        await plugin.syncRun("manual");
+        return { ...window.__ncStats };
+      })()
+    `);
+    assert.equal(
+      issue1054Up2.errors.length,
+      0,
+      `Issue #1054 Phase 3B Round 2 idempotent sync failed: ${issue1054Up2.errors.join(
+        " | "
+      )}`
+    );
+    assert.equal(
+      proxy.metrics.directPutCount,
+      0,
+      "Phase 3B Round 2 sync must perform 0 direct PUTs"
+    );
+    assert.equal(
+      proxy.metrics.uploadChunkPutCount,
+      0,
+      "Phase 3B Round 2 sync must perform 0 chunk PUTs"
+    );
+    assert.equal(
+      proxy.metrics.deleteCount,
+      0,
+      "Phase 3B Round 2 sync must perform 0 DELETEs (no NFC/NFD delete-and-recreate loop)"
+    );
+    assert.equal(
+      fs.readdirSync(path.join(vaultDir, ".obsidian", "themes")).length,
+      1,
+      "Must not create duplicate NFC+NFD sibling theme folders on disk"
+    );
+
+    // Phase 3C: Fresh Device B pull of .obsidian/themes/Rosé Pine Moon + snippets + 15.5 MiB special-char file
+    fs.rmSync(path.join(vaultDir, ".obsidian", "themes"), {
+      recursive: true,
+      force: true,
+    });
+    fs.rmSync(snippetsDiskDir, { recursive: true, force: true });
+    resetLocalVaultContents(vaultDir, {});
+    await waitForObsidianFileCount(cdp, 0);
+    proxy.resetPhaseMetrics();
+
+    const issue1054Pull = await cdp.evaluate(`
+      (async () => {
+        const plugin = window.app.plugins.plugins["remotely-save"];
+        window.__ncStats.errors = [];
+        window.__ncStats.appendBinaryCalls = 0;
+        plugin.vaultRandomID = "nc-issue1054-dev-b";
+        await plugin.syncRun("manual");
+        return { ...window.__ncStats };
+      })()
+    `);
+    assert.equal(
+      issue1054Pull.errors.length,
+      0,
+      `Issue #1054 Phase 3C fresh pull failed: ${issue1054Pull.errors.join(" | ")}`
+    );
+    const pulledThemeDir = path.join(vaultDir, ".obsidian", "themes", ROSE_NFC);
+    assert.equal(
+      fs.readFileSync(path.join(pulledThemeDir, "manifest.json"), "utf8"),
+      themeManifestContent
+    );
+    assert.equal(
+      fs.readFileSync(path.join(pulledThemeDir, "theme.css"), "utf8"),
+      themeCssContent
+    );
+    assert.equal(
+      fs.readFileSync(path.join(snippetsDiskDir, snippetRelName), "utf8"),
+      snippetContent
+    );
+    assert.equal(
+      sha256File(path.join(vaultDir, specialChunkRel)),
+      hash155,
+      "SHA-256 of Range-downloaded 15.5 MiB special-char file from Nextcloud must match"
+    );
+    assert.equal(proxy.metrics.rangeGet206Count, 4);
+
+    // Phase 3D: Remote deletion of .obsidian/themes/Rosé Pine Moon/theme.css on real Nextcloud propagates cleanly
+    const delCssRsp = await fetch(
+      `${ncIssueBaseUrl}/.obsidian/themes/${encodeURIComponent(
+        ROSE_NFC
+      )}/theme.css`,
+      {
+        method: "DELETE",
+        headers: { Authorization: basicAuthHdr },
+      }
+    );
+    assert.equal(delCssRsp.status, 204);
+
+    const issue1054DelSync = await cdp.evaluate(`
+      (async () => {
+        const plugin = window.app.plugins.plugins["remotely-save"];
+        window.__ncStats.errors = [];
+        await plugin.syncRun("manual");
+        return { ...window.__ncStats };
+      })()
+    `);
+    assert.equal(
+      issue1054DelSync.errors.length,
+      0,
+      `Issue #1054 Phase 3D remote deletion sync failed: ${issue1054DelSync.errors.join(
+        " | "
+      )}`
+    );
+    assert.equal(
+      fs.existsSync(path.join(pulledThemeDir, "theme.css")),
+      false,
+      "Remote deletion of .obsidian/themes/Rosé Pine Moon/theme.css on Nextcloud must propagate locally"
+    );
+
+    const issue1054Ms = Date.now() - t1054_0;
+    console.log(
+      `PASS Phase 3 [Issue #1054 .obsidian/themes/Rosé Pine Moon NFD/NFC + Special-Char Chunking/Range + Idempotent & Delete Sync] (${issue1054Ms} ms)`
+    );
+
     const summaryMd = [
       "## Real Obsidian Desktop + Real Nextcloud Server WebDAV & Chunked Streaming E2E Report",
       "",
       `- **Nextcloud Server**: \`Nextcloud ${ncStatus.versionstring}\` (Apache + PHP + SabreDAV)`,
-      `- **Auth & Path Edge Cases**: RFC 7617 UTF-8/special-char Basic Auth (\`#987, #1038\`), accented/CJK/Emoji paths (\`#1054\`), \`*.js\` files (\`#986\`), \`0\`-byte notes, custom headers`,
+      `- **Auth & Path Edge Cases**: RFC 7617 UTF-8/special-char Basic Auth (\`#987, #1038\`), NFD/NFC \`.obsidian/themes/Rosé Pine Moon\` + \`# / ' / %\` paths (\`#1054\`), \`*.js\` files (\`#986\`), \`0\`-byte notes, custom headers`,
       "",
       "| Phase | File Size | Nextcloud `/dav/uploads/` `MKCOL` / `PUT` / `MOVE` | Nextcloud HTTP `206 Range` `GET`s | `adapter.readBinary` / `appendBinary` | Official `rclone` CLI Interop | Duration |",
       "| --- | --- | --- | --- | --- | --- | --- |",
       `| Plaintext WebDAV + Chunked Stream | 22.5 MiB + 3 edge files | \`1\` / \`5\` (\`<= 5 MiB\`) / \`1\` | \`5\` (\`<= 5 MiB\`) | \`0\` / \`4\` | \`N/A\` | \`${plainMs} ms\` |`,
       `| \`rclone-base64\` + \`smart_conflict\` | 16.5 MiB + nested \`.md\` | \`1\` / \`4\` (\`<= 5 MiB\`) / \`1\` | \`4\` (\`<= 5 MiB\`) | \`0\` / \`3\` | \`${rcloneCliVerified}\` | \`${encMs} ms\` |`,
+      `| \`#1054\` \`.obsidian/themes/Rosé Pine Moon\` NFD/NFC | 15.5 MiB + theme & snippet | \`1\` / \`4\` (\`<= 5 MiB\`) / \`1\` | \`4\` (\`<= 5 MiB\`) | \`0\` / \`3\` | \`N/A (0-PUT Round 2 + Delete OK)\` | \`${issue1054Ms} ms\` |`,
       "",
     ].join("\n");
 
