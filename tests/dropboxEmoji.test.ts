@@ -5,9 +5,11 @@ import {
 
 import { strict as assert } from "assert";
 import http from "http";
-import { FakeFsDropbox } from "../src/fsDropbox";
+import type { Entity } from "../src/baseTypes";
+import { CipherRclone } from "../src/encryptRClone";
+import { FakeFsDropbox, fixEntityListCasesInplace } from "../src/fsDropbox";
 
-describe("Dropbox emoji file and folder name support (#1120)", () => {
+describe("Dropbox: emoji paths (#1120) and case-sensitive RClone base64url path normalization", () => {
   it("allows emoji characters in vault base folder, mkdir, writeFile, writeFileStream, and Range readFileChunks", async () => {
     const createdFolders: string[] = [];
     const uploadedPaths: string[] = [];
@@ -195,6 +197,59 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
     } finally {
       setObsidianUrlRewrites([]);
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("preserves case-sensitive RClone base64url parent segments on both key and keyRaw in fixEntityListCasesInplace", async () => {
+    const password = "dropbox-case-rclone-pass";
+    const cipher = new CipherRclone(password, 1);
+    try {
+      const fullPlain =
+        "create/remotely-save dev/oauth client secret discussion from rclone.md";
+      const fullEnc = await cipher.encryptNameByCallingWorker(fullPlain);
+      const [seg1, seg2, seg3] = fullEnc.split("/");
+
+      // Simulate Dropbox filesListFolder returning exact case on folder names,
+      // but lowercased parent path prefixes in child path_display
+      const dropboxEntities: Entity[] = [
+        {
+          key: `${seg1}/`,
+          keyRaw: `${seg1}/`,
+          size: 0,
+          sizeRaw: 0,
+        },
+        {
+          key: `${seg1.toLowerCase()}/${seg2}/`,
+          keyRaw: `${seg1.toLowerCase()}/${seg2}/`,
+          size: 0,
+          sizeRaw: 0,
+        },
+        {
+          key: `${seg1.toLowerCase()}/${seg2.toLowerCase()}/${seg3}`,
+          keyRaw: `${seg1.toLowerCase()}/${seg2.toLowerCase()}/${seg3}`,
+          mtimeCli: 1700005000000,
+          mtimeSvr: 1700005000000,
+          size: 128,
+          sizeRaw: 128,
+        },
+      ];
+
+      fixEntityListCasesInplace(dropboxEntities);
+
+      const fileEntity = dropboxEntities.find((e) => !e.key!.endsWith("/"))!;
+      assert.equal(fileEntity.key, fullEnc);
+      assert.equal(
+        fileEntity.keyRaw,
+        fullEnc,
+        "fixEntityListCasesInplace must also update keyRaw so FakeFsEncrypt can decrypt case-sensitive base64url paths"
+      );
+
+      const decrypted = await cipher.decryptNameByCallingWorker(
+        fileEntity.keyRaw
+      );
+      assert.equal(decrypted, fullPlain);
+    } finally {
+      cipher.closeResources();
     }
   });
 });

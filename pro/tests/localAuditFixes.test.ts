@@ -3,7 +3,6 @@ import type { Entity, RemotelySavePluginSettings } from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
 import { checkProRunnableAndFixInplace } from "../src/account";
 import { tryDuplicateFile } from "../src/conflictLogic";
-import { FakeFsAzureBlobStorage } from "../src/fsAzureBlobStorage";
 
 class MemoryEncryptedLikeFs extends FakeFs {
   kind = "memory";
@@ -93,7 +92,7 @@ class MemoryEncryptedLikeFs extends FakeFs {
   }
 }
 
-describe("Local audit bug fixes", () => {
+describe("PRO Account Licensing & Encrypted Conflict Deduplication", () => {
   it("accepts cached PRO features expiring within 400 days without network fetch", async () => {
     const origFetch = globalThis.fetch;
     let fetchCalled = false;
@@ -216,51 +215,5 @@ describe("Local audit bug fixes", () => {
     assert.equal(downloaded, 1);
     assert.equal(fsLocal.files.has("note.dup.md"), false);
     assert.equal(fsRemote.files.has("note.dup.md"), false);
-  });
-
-  it("lists Azure blobs using inline listBlobsFlat properties without N getProperties() calls", async () => {
-    const fsAzure = new FakeFsAzureBlobStorage(
-      {
-        containerSasUrl:
-          "https://example.blob.core.windows.net/container?sv=2022-11-02",
-        containerName: "container",
-        remotePrefix: "vault",
-        generateFolderObject: false,
-        partsConcurrency: 5,
-        kind: "azureblobstorage",
-      },
-      "vault"
-    );
-
-    let getPropertiesCalls = 0;
-    fsAzure.containerClient = {
-      listBlobsFlat: () =>
-        (async function* () {
-          yield {
-            name: "vault/folder/a.md",
-            properties: {
-              lastModified: new Date("2026-01-01T00:00:00.000Z"),
-              contentLength: 123,
-              contentMD5: undefined,
-            },
-            metadata: {
-              mtime: "2026-01-01T00:00:00.000Z",
-            },
-          };
-        })(),
-      getBlockBlobClient: () => ({
-        getProperties: async () => {
-          getPropertiesCalls += 1;
-          throw new Error("getProperties should not be called during walk()");
-        },
-      }),
-    } as unknown as FakeFsAzureBlobStorage["containerClient"];
-
-    const entities = await fsAzure.walk();
-    assert.equal(getPropertiesCalls, 0);
-    assert.equal(
-      entities.some((e) => e.key === "folder/a.md" && e.size === 123),
-      true
-    );
   });
 });

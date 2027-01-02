@@ -225,6 +225,15 @@ const fromFileToGDEntity = (
   } as GDEntity;
 };
 
+const isNewerGDEntity = (candidate: GDEntity, existing: GDEntity): boolean => {
+  const candMtime = candidate.mtimeSvr ?? candidate.mtimeCli ?? 0;
+  const existMtime = existing.mtimeSvr ?? existing.mtimeCli ?? 0;
+  if (candMtime !== existMtime) {
+    return candMtime > existMtime;
+  }
+  return candidate.id > existing.id;
+};
+
 export class FakeFsGoogleDrive extends FakeFs {
   kind: string;
   googleDriveConfig: GoogleDriveConfig;
@@ -237,6 +246,7 @@ export class FakeFsGoogleDrive extends FakeFs {
   keyToGDEntity: Record<string, GDEntity>;
 
   baseDirID: string;
+  hasWalked: boolean;
 
   constructor(
     googleDriveConfig: GoogleDriveConfig,
@@ -266,6 +276,7 @@ export class FakeFsGoogleDrive extends FakeFs {
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
     this.keyToGDEntity = {};
     this.baseDirID = "";
+    this.hasWalked = false;
   }
 
   async _init() {
@@ -370,8 +381,10 @@ export class FakeFsGoogleDrive extends FakeFs {
    */
   async walk(): Promise<Entity[]> {
     await this._init();
+    this.hasWalked = false;
     this.keyToGDEntity = {};
-    const allFiles: GDEntity[] = [];
+    const dedupedAllFiles = new Map<string, GDEntity>();
+    const visitedFolderIDs = new Set<string>([this.baseDirID]);
 
     // bfs
     const queue = new PQueue({
@@ -394,21 +407,17 @@ export class FakeFsGoogleDrive extends FakeFs {
       const children: typeof parents = [];
       for (const { id, folderPath } of parents) {
         queue.add(async () => {
-          const filesUnderFolder = await this._walkFolder(id, folderPath);
+          const { entities: filesUnderFolder, childFolders } =
+            await this._walkFolderInternal(id, folderPath);
           for (const f of filesUnderFolder) {
-            allFiles.push(f);
-            if (f.isFolder) {
-              // keyRaw itself already has a tailing slash, no more slash here
-              // keyRaw itself also already has full path
-              const child = {
-                id: f.id,
-                folderPath: f.keyRaw,
-              };
-              // console.debug(
-              //   `looping result of _walkFolder(${id},${folderPath}), adding child=${JSON.stringify(
-              //     child
-              //   )}`
-              // );
+            const existing = dedupedAllFiles.get(f.keyRaw);
+            if (existing === undefined || isNewerGDEntity(f, existing)) {
+              dedupedAllFiles.set(f.keyRaw, f);
+            }
+          }
+          for (const child of childFolders) {
+            if (!visitedFolderIDs.has(child.id)) {
+              visitedFolderIDs.add(child.id);
               children.push(child);
             }
           }
@@ -418,17 +427,139 @@ export class FakeFsGoogleDrive extends FakeFs {
       parents = children;
     }
 
-    // console.debug(`in the end of walk:`);
-    // console.debug(allFiles);
-    // console.debug(this.keyToGDEntity);
-    return allFiles;
+    this.hasWalked = true;
+    return [...dedupedAllFiles.values()];
   }
 
-  async _walkFolder(parentID: string, parentFolderPath: string) {
-    // console.debug(
-    //   `input of single level: parentID=${parentID}, parentFolderPath=${parentFolderPath}`
-    // );
-    const filesOneLevel: GDEntity[] = [];
+  private async _findExistingChildEntity(
+    parentID: string,
+    itemName: string,
+    parentFolderPath: string,
+    expectFolder: boolean
+  ): Promise<GDEntity | undefined> {
+    const escapedParent = escapeDriveQueryLiteral(parentID);
+    const escapedName = escapeDriveQueryLiteral(itemName);
+    const mimeClause = expectFolder
+      ? `mimeType = '${FOLDER_MIME_TYPE}'`
+      : `mimeType != '${FOLDER_MIME_TYPE}'`;
+    const q = encodeURIComponent(
+      `'${escapedParent}' in parents and name = '${escapedName}' and ${mimeClause} and trashed = false`
+    );
+    const url = `${this.apiBaseUrl}/drive/v3/files?q=${q}&pageSize=10&fields=kind,files(${DRIVE_FILE_FIELDS})`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${await this._getAccessToken()}`,
+      },
+    });
+    if (res.status !== 200) {
+      return undefined;
+    }
+    const payload: { files?: File[] } = await res.json();
+    let bestEntity: GDEntity | undefined = undefined;
+    for (const f of payload.files ?? []) {
+      if (
+        !f.id ||
+        f.name !== itemName ||
+        f.trashed === true ||
+        (expectFolder
+          ? f.mimeType !== FOLDER_MIME_TYPE
+          : f.mimeType === FOLDER_MIME_TYPE) ||
+        !(f.parents ?? []).includes(parentID)
+      ) {
+        continue;
+      }
+      const candidate = fromFileToGDEntity(f, parentID, parentFolderPath);
+      if (
+        bestEntity === undefined ||
+        isNewerGDEntity(candidate, bestEntity)
+      ) {
+        bestEntity = candidate;
+      }
+    }
+    if (!bestEntity) {
+      return undefined;
+    }
+    this.keyToGDEntity[bestEntity.keyRaw] = bestEntity;
+    return bestEntity;
+  }
+
+  private async _ensureCachedEntityIfUnwalked(key: string): Promise<void> {
+    if (this.keyToGDEntity[key] !== undefined || this.hasWalked) {
+      return;
+    }
+    const isFolder = key.endsWith("/");
+    const folderLevels = getFolderLevels(key);
+    if (isFolder && folderLevels.length === 0) {
+      return;
+    }
+    const ancestorLevels = isFolder
+      ? folderLevels.slice(0, -1)
+      : folderLevels;
+    try {
+      const { parentID, parentFolderPath } = await this._resolveParentFolder(
+        ancestorLevels,
+        key
+      );
+      const itemName = (isFolder ? key.slice(0, -1) : key).split("/").pop()!;
+      await this._findExistingChildEntity(
+        parentID,
+        itemName,
+        parentFolderPath,
+        isFolder
+      );
+    } catch {
+      // Fall through so caller throws deterministic "no fileID found"
+    }
+  }
+
+  private async _resolveParentFolder(
+    folderLevels: string[],
+    forKey: string
+  ): Promise<{ parentID: string; parentFolderPath: string }> {
+    if (folderLevels.length === 0) {
+      return { parentID: this.baseDirID, parentFolderPath: "" };
+    }
+    let curParentID = this.baseDirID;
+    let curParentPath = "";
+    for (const level of folderLevels) {
+      const folderKey = `${level}/`;
+      const cached = this.keyToGDEntity[folderKey];
+      if (cached !== undefined && cached.id) {
+        curParentID = cached.id;
+        curParentPath = folderKey;
+        continue;
+      }
+      if (!this.hasWalked) {
+        const segName = level.split("/").pop()!;
+        const found = await this._findExistingChildEntity(
+          curParentID,
+          segName,
+          curParentPath,
+          true
+        );
+        if (found !== undefined && found.id) {
+          curParentID = found.id;
+          curParentPath = folderKey;
+          continue;
+        }
+      }
+      throw Error(
+        `parent of ${forKey}: ${folderKey} is not created before??`
+      );
+    }
+    return { parentID: curParentID, parentFolderPath: curParentPath };
+  }
+
+  private async _walkFolderInternal(
+    parentID: string,
+    parentFolderPath: string
+  ): Promise<{
+    entities: GDEntity[];
+    childFolders: Array<{ id: string; folderPath: string }>;
+  }> {
+    const dedupedOneLevel = new Map<string, GDEntity>();
+    const childFolders: Array<{ id: string; folderPath: string }> = [];
     let nextPageToken: string | undefined = undefined;
     if (parentID === undefined || parentID === "" || parentID === "root") {
       // we should never start from root
@@ -455,19 +586,42 @@ export class FakeFsGoogleDrive extends FakeFs {
       }
 
       const k1 = await k.json();
-      // console.debug(k1);
-      for (const file of k1.files as File[]) {
+      for (const file of (k1.files ?? []) as File[]) {
         const entity = fromFileToGDEntity(file, parentID, parentFolderPath);
-        this.keyToGDEntity[entity.keyRaw] = entity; // build cache
-        filesOneLevel.push(entity);
+        if (entity.isFolder) {
+          childFolders.push({
+            id: entity.id,
+            folderPath: entity.keyRaw,
+          });
+        }
+        const prevCached = this.keyToGDEntity[entity.keyRaw];
+        if (
+          prevCached === undefined ||
+          isNewerGDEntity(entity, prevCached)
+        ) {
+          this.keyToGDEntity[entity.keyRaw] = entity;
+        }
+        const prevLevel = dedupedOneLevel.get(entity.keyRaw);
+        if (prevLevel === undefined || isNewerGDEntity(entity, prevLevel)) {
+          dedupedOneLevel.set(entity.keyRaw, entity);
+        }
       }
 
       nextPageToken = k1.nextPageToken;
     } while (nextPageToken !== undefined);
 
-    // console.debug(filesOneLevel);
+    return {
+      entities: [...dedupedOneLevel.values()],
+      childFolders,
+    };
+  }
 
-    return filesOneLevel;
+  async _walkFolder(parentID: string, parentFolderPath: string) {
+    const { entities } = await this._walkFolderInternal(
+      parentID,
+      parentFolderPath
+    );
+    return entities;
   }
 
   async walkPartial(): Promise<Entity[]> {
@@ -482,6 +636,7 @@ export class FakeFsGoogleDrive extends FakeFs {
    */
   async stat(key: string): Promise<Entity> {
     await this._init();
+    await this._ensureCachedEntityIfUnwalked(key);
 
     // TODO: we already have a cache, should we call again?
     const cachedEntity = this.keyToGDEntity[key];
@@ -531,30 +686,30 @@ export class FakeFsGoogleDrive extends FakeFs {
       return cachedFolder;
     }
 
-    // xxx/ => ["xxx"]
-    // xxx/yyy/zzz/ => ["xxx", "xxx/yyy", "xxx/yyy/zzz"]
     const folderLevels = getFolderLevels(key);
-    let parentFolderPath: string | undefined = undefined;
-    let parentID: string | undefined = undefined;
     if (folderLevels.length === 0) {
       throw Error(`cannot getFolderLevels of ${key}`);
-    } else if (folderLevels.length === 1) {
-      parentID = this.baseDirID;
-      parentFolderPath = ""; // ignore base dir
-    } else {
-      // length > 1
-      parentFolderPath = `${folderLevels[folderLevels.length - 2]}/`;
-      if (!(parentFolderPath in this.keyToGDEntity)) {
-        throw Error(
-          `parent of ${key}: ${parentFolderPath} is not created before??`
-        );
-      }
-      parentID = this.keyToGDEntity[parentFolderPath].id;
     }
+    const { parentID, parentFolderPath } = await this._resolveParentFolder(
+      folderLevels.slice(0, -1),
+      key
+    );
 
     // xxx/yyy/zzz/ => ["xxx", "xxx/yyy", "xxx/yyy/zzz"] => "xxx/yyy/zzz" => "zzz"
     let folderItselfWithoutSlash = folderLevels[folderLevels.length - 1];
     folderItselfWithoutSlash = folderItselfWithoutSlash.split("/").pop()!;
+
+    if (!this.hasWalked) {
+      const existingFolder = await this._findExistingChildEntity(
+        parentID,
+        folderItselfWithoutSlash,
+        parentFolderPath,
+        true
+      );
+      if (existingFolder !== undefined && existingFolder.id) {
+        return existingFolder;
+      }
+    }
 
     const meta: GoogleDriveFileCreateMetadata = {
       mimeType: FOLDER_MIME_TYPE,
@@ -602,28 +757,25 @@ export class FakeFsGoogleDrive extends FakeFs {
       mime.contentType(mime.lookup(key) || DEFAULT_CONTENT_TYPE) ||
       DEFAULT_CONTENT_TYPE;
 
-    let parentID: string | undefined = undefined;
-    let parentFolderPath: string | undefined = undefined;
-
     // "xxx" => []
     // "xxx/yyy/zzz.md" => ["xxx", "xxx/yyy"]
     const folderLevels = getFolderLevels(key);
-    if (folderLevels.length === 0) {
-      // root
-      parentID = this.baseDirID;
-      parentFolderPath = "";
-    } else {
-      parentFolderPath = `${folderLevels[folderLevels.length - 1]}/`;
-      if (!(parentFolderPath in this.keyToGDEntity)) {
-        throw Error(
-          `parent of ${key}: ${parentFolderPath} is not created before??`
-        );
-      }
-      parentID = this.keyToGDEntity[parentFolderPath].id;
-    }
+    const { parentID, parentFolderPath } = await this._resolveParentFolder(
+      folderLevels,
+      key
+    );
 
     const fileItself = key.split("/").pop()!;
-    const prevFileID = this.keyToGDEntity[key]?.id;
+    let prevFileID: string | undefined = this.keyToGDEntity[key]?.id;
+    if ((prevFileID === undefined || prevFileID === "") && !this.hasWalked) {
+      const existingFile = await this._findExistingChildEntity(
+        parentID,
+        fileItself,
+        parentFolderPath,
+        false
+      );
+      prevFileID = existingFile?.id;
+    }
     const isUpdate = prevFileID !== undefined && prevFileID !== "";
     // Google Drive API v3 `files.update` forbids `parents` and `createdTime` in update metadata
     const meta: GoogleDriveFileCreateMetadata = isUpdate
@@ -637,9 +789,10 @@ export class FakeFsGoogleDrive extends FakeFs {
           createdTime: unixTimeToStr(ctime, true),
           parents: [parentID],
         };
-    const uploadEndpointBase = isUpdate
-      ? `${this.apiBaseUrl}/upload/drive/v3/files/${encodeURIComponent(prevFileID)}`
-      : `${this.apiBaseUrl}/upload/drive/v3/files`;
+    const uploadEndpointBase =
+      prevFileID !== undefined && prevFileID !== ""
+        ? `${this.apiBaseUrl}/upload/drive/v3/files/${encodeURIComponent(prevFileID)}`
+        : `${this.apiBaseUrl}/upload/drive/v3/files`;
     const uploadMethod = isUpdate ? "PATCH" : "POST";
 
     if (content.byteLength <= 5 * 1024 * 1024) {
@@ -774,6 +927,7 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
 
     await this._init();
+    await this._ensureCachedEntityIfUnwalked(key);
 
     const fileID = this.keyToGDEntity[key]?.id;
     if (fileID === undefined) {
@@ -820,28 +974,27 @@ export class FakeFsGoogleDrive extends FakeFs {
       mime.contentType(mime.lookup(key) || DEFAULT_CONTENT_TYPE) ||
       DEFAULT_CONTENT_TYPE;
 
-    let parentID: string | undefined = undefined;
-    let parentFolderPath: string | undefined = undefined;
     const folderLevels = getFolderLevels(key);
-    if (folderLevels.length === 0) {
-      parentID = this.baseDirID;
-      parentFolderPath = "";
-    } else {
-      parentFolderPath = `${folderLevels[folderLevels.length - 1]}/`;
-      if (!(parentFolderPath in this.keyToGDEntity)) {
-        throw Error(
-          `parent of ${key}: ${parentFolderPath} is not created before??`
-        );
-      }
-      parentID = this.keyToGDEntity[parentFolderPath].id;
-    }
+    const { parentID, parentFolderPath } = await this._resolveParentFolder(
+      folderLevels,
+      key
+    );
 
     if (totalSize === 0) {
       return await this.writeFile(key, new ArrayBuffer(0), mtime, ctime);
     }
 
     const fileItself = key.split("/").pop()!;
-    const prevFileID = this.keyToGDEntity[key]?.id;
+    let prevFileID: string | undefined = this.keyToGDEntity[key]?.id;
+    if ((prevFileID === undefined || prevFileID === "") && !this.hasWalked) {
+      const existingFile = await this._findExistingChildEntity(
+        parentID,
+        fileItself,
+        parentFolderPath,
+        false
+      );
+      prevFileID = existingFile?.id;
+    }
     const isUpdate = prevFileID !== undefined && prevFileID !== "";
     const meta: GoogleDriveFileCreateMetadata = isUpdate
       ? {
@@ -854,9 +1007,10 @@ export class FakeFsGoogleDrive extends FakeFs {
           createdTime: unixTimeToStr(ctime, true),
           parents: [parentID],
         };
-    const uploadEndpointBase = isUpdate
-      ? `${this.apiBaseUrl}/upload/drive/v3/files/${encodeURIComponent(prevFileID)}`
-      : `${this.apiBaseUrl}/upload/drive/v3/files`;
+    const uploadEndpointBase =
+      prevFileID !== undefined && prevFileID !== ""
+        ? `${this.apiBaseUrl}/upload/drive/v3/files/${encodeURIComponent(prevFileID)}`
+        : `${this.apiBaseUrl}/upload/drive/v3/files`;
     const bodyStr = JSON.stringify(meta);
     const headers: HeadersInit = {
       Authorization: `Bearer ${await this._getAccessToken()}`,
@@ -939,6 +1093,7 @@ export class FakeFsGoogleDrive extends FakeFs {
       return;
     }
     await this._init();
+    await this._ensureCachedEntityIfUnwalked(key);
     const fileID = this.keyToGDEntity[key]?.id;
     if (fileID === undefined) {
       throw Error(`no fileID found for key=${key}`);
@@ -989,6 +1144,7 @@ export class FakeFsGoogleDrive extends FakeFs {
    */
   async rm(key: string): Promise<void> {
     await this._init();
+    await this._ensureCachedEntityIfUnwalked(key);
 
     const fileID = this.keyToGDEntity[key]?.id;
     if (fileID === undefined) {
