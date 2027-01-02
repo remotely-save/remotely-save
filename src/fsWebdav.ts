@@ -15,7 +15,11 @@ import type {
 } from "webdav";
 import type { Entity, WebdavConfig } from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
-import { FakeFs } from "./fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "./fsAll";
 import {
   bufferToArrayBuffer,
   delay,
@@ -52,6 +56,13 @@ if (VALID_REQURL) {
       const transformedHeaders = objKeyToLower({ ...options.headers });
       delete transformedHeaders["host"];
       delete transformedHeaders["content-length"];
+      const methodUpper = (options.method || "GET").toUpperCase();
+      if (
+        (methodUpper === "GET" || methodUpper === "HEAD") &&
+        options.data === undefined
+      ) {
+        delete transformedHeaders["content-type"];
+      }
 
       const reqContentType = transformedHeaders["content-type"];
 
@@ -941,6 +952,214 @@ export class FakeFsWebdav extends FakeFs {
       return bufferToArrayBuffer(buff);
     }
     throw Error(`unexpected file content result with type ${typeof buff}`);
+  }
+
+  override async supportsChunkedWrite(): Promise<boolean> {
+    await this._init();
+    return (
+      this.isNextcloud || this.supportApachePartial || this.supportSabrePartial
+    );
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call writeFileStream on ${key}`);
+    }
+    await this._init();
+    const remoteKey = getWebdavPath(key, this.remoteBaseDir);
+
+    if (this.isNextcloud) {
+      const destUrl = `${this.webdavConfig.address}/${encodeURI(remoteKey)}`;
+      const segs = remoteKey.split("/");
+      const tmpFolderName = encodeURI(`${segs[segs.length - 1]}`);
+      const clientForUpload = createClient(this.nextcloudUploadServerAddress, {
+        username: tryEncodeUsernamePassword(this.webdavConfig.username),
+        password: tryEncodeUsernamePassword(this.webdavConfig.password),
+        headers: {
+          "Cache-Control": "no-cache",
+        },
+        authType:
+          this.webdavConfig.authType === "digest"
+            ? AuthType.Digest
+            : AuthType.Password,
+      });
+
+      await clientForUpload.createDirectory(tmpFolderName, {
+        method: "MKCOL",
+        headers: {
+          Destination: destUrl,
+        },
+      });
+
+      let chunkIdx = 0;
+      let uploadedBytes = 0;
+      for await (const chunkBuf of rechunkAsyncIterable(
+        chunks,
+        DEFAULT_STREAM_CHUNK_SIZE
+      )) {
+        if (chunkBuf.byteLength === 0) {
+          continue;
+        }
+        chunkIdx += 1;
+        const tmpFileName = `${chunkIdx}`.padStart(5, "0");
+        await clientForUpload.putFileContents(
+          `${tmpFolderName}/${tmpFileName}`,
+          bufferToArrayBuffer(chunkBuf),
+          {
+            headers: {
+              Destination: destUrl,
+              "OC-Total-Length": `${totalSize}`,
+            },
+          }
+        );
+        uploadedBytes += chunkBuf.byteLength;
+      }
+
+      if (uploadedBytes !== totalSize) {
+        throw new Error(
+          `Nextcloud chunked size mismatch for ${key}: expected ${totalSize}, got ${uploadedBytes}`
+        );
+      }
+
+      await clientForUpload.customRequest(`${tmpFolderName}/.file`, {
+        method: "MOVE",
+        headers: {
+          Destination: destUrl,
+          "OC-Total-Length": `${totalSize}`,
+        },
+      });
+
+      const entity = await this.stat(key);
+      if (entity.sizeRaw !== totalSize) {
+        this.isNextcloud = false;
+        throw new Error(`unable to upload file ${remoteKey} by chunks to nextcloud`);
+      }
+      return entity;
+    }
+
+    if (this.supportApachePartial) {
+      await this._writeFileFromRootFull(
+        remoteKey,
+        new ArrayBuffer(0),
+        mtime,
+        ctime,
+        key
+      );
+      let offset = 0;
+      for await (const chunkBuf of rechunkAsyncIterable(
+        chunks,
+        DEFAULT_STREAM_CHUNK_SIZE
+      )) {
+        if (chunkBuf.byteLength === 0) {
+          continue;
+        }
+        await this.client.partialUpdateFileContents(
+          remoteKey,
+          offset,
+          offset + chunkBuf.byteLength - 1,
+          bufferToArrayBuffer(chunkBuf)
+        );
+        offset += chunkBuf.byteLength;
+      }
+      if (offset !== totalSize) {
+        throw new Error(
+          `Apache WebDAV partial size mismatch for ${key}: expected ${totalSize}, got ${offset}`
+        );
+      }
+      return await this.stat(key);
+    }
+
+    if (this.supportSabrePartial) {
+      await this._writeFileFromRootFull(
+        remoteKey,
+        new ArrayBuffer(0),
+        mtime,
+        ctime,
+        key
+      );
+      let offset = 0;
+      for await (const chunkBuf of rechunkAsyncIterable(
+        chunks,
+        DEFAULT_STREAM_CHUNK_SIZE
+      )) {
+        if (chunkBuf.byteLength === 0) {
+          continue;
+        }
+        await this.client.customRequest(remoteKey, {
+          method: "PATCH",
+          headers: {
+            "X-Update-Range": "append",
+            "Content-Type": "application/x-sabredav-partialupdate",
+          },
+          data: bufferToArrayBuffer(chunkBuf),
+        });
+        offset += chunkBuf.byteLength;
+      }
+      if (offset !== totalSize) {
+        throw new Error(
+          `SabreDAV partial size mismatch for ${key}: expected ${totalSize}, got ${offset}`
+        );
+      }
+      return await this.stat(key);
+    }
+
+    throw new Error(
+      `WebDAV server does not advertise partial upload capability for ${key}`
+    );
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call readFileChunks on ${key}`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    await this._init();
+    const downloadFile = getWebdavPath(key, this.remoteBaseDir);
+    let offset = 0;
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize) - 1;
+      const expectedLen = end - offset + 1;
+      const rsp = await this.withRetry(async () => {
+        return (await this.client.customRequest(downloadFile, {
+          method: "GET",
+          headers: {
+            Range: `bytes=${offset}-${end}`,
+          },
+        })) as unknown as Response;
+      });
+      if (rsp.status < 200 || rsp.status >= 300) {
+        throw new Error(
+          `WebDAV Range GET failed (${rsp.status}) for ${key}`
+        );
+      }
+      const arr = new Uint8Array(await rsp.arrayBuffer());
+      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+        // WebDAV server ignored Range and returned 200 OK with full file
+        yield arr;
+        return;
+      }
+      if (arr.byteLength === 0) {
+        throw new Error(`WebDAV Range GET returned 0 bytes for ${key}`);
+      }
+      yield arr;
+      offset += arr.byteLength;
+    }
   }
 
   async rename(key1: string, key2: string): Promise<void> {

@@ -17,8 +17,9 @@ async function decryptNameStr(input: string) {
   return await cipher.decryptFileName(input);
 }
 
-async function encryptContentBuf(input: ArrayBuffer) {
-  return (await cipher.encryptData(new Uint8Array(input), undefined)).buffer;
+async function encryptContentBuf(input: ArrayBuffer, nonceBuf?: ArrayBuffer) {
+  const nonce = nonceBuf !== undefined ? new Uint8Array(nonceBuf) : undefined;
+  return (await cipher.encryptData(new Uint8Array(input), nonce)).buffer;
 }
 
 async function decryptContentBuf(input: ArrayBuffer) {
@@ -34,6 +35,7 @@ ctx.addEventListener("message", async (event: any) => {
     nameTweakBuf,
     inputName,
     inputContent,
+    nonceBuf,
   } = event.data as {
     action:
       | "prepare"
@@ -46,6 +48,7 @@ ctx.addEventListener("message", async (event: any) => {
     nameTweakBuf?: ArrayBuffer;
     inputName?: string;
     inputContent?: ArrayBuffer;
+    nonceBuf?: ArrayBuffer;
   };
 
   // console.debug(`worker [${workerNanoID}]: receiving action=${action}`);
@@ -132,7 +135,7 @@ ctx.addEventListener("message", async (event: any) => {
           `worker [${workerNanoID}]: encryptContent: internal inputContent not transferred to worker properly`
         );
       }
-      const outputContent = await encryptContentBuf(inputContent);
+      const outputContent = await encryptContentBuf(inputContent, nonceBuf);
       // console.debug(
       //   `worker [${workerNanoID}]: after encryptContentBuf, before postMessage`
       // );

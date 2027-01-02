@@ -1,4 +1,18 @@
-import type { FakeFs } from "./fsAll";
+import {
+  DEFAULT_LARGE_FILE_STREAM_THRESHOLD,
+  DEFAULT_STREAM_CHUNK_SIZE,
+  type FakeFs,
+} from "./fsAll";
+
+let largeFileStreamThreshold = DEFAULT_LARGE_FILE_STREAM_THRESHOLD;
+
+export function getLargeFileStreamThreshold(): number {
+  return largeFileStreamThreshold;
+}
+
+export function setLargeFileStreamThresholdForTest(bytes: number): void {
+  largeFileStreamThreshold = bytes;
+}
 
 export async function copyFolder(key: string, left: FakeFs, right: FakeFs) {
   if (!key.endsWith("/")) {
@@ -18,6 +32,34 @@ export async function copyFile(key: string, left: FakeFs, right: FakeFs) {
     throw Error(`should not call ${key} in copyFile`);
   }
   const statsLeft = await left.stat(key);
+  const plainSize = left.resolvePlainSize(statsLeft);
+
+  if (
+    plainSize !== undefined &&
+    plainSize > 0 &&
+    plainSize >= largeFileStreamThreshold &&
+    statsLeft.mtimeCli !== undefined &&
+    (await left.supportsChunkedRead()) &&
+    (await right.supportsChunkedWrite())
+  ) {
+    const chunks = left.readFileChunks(
+      key,
+      plainSize,
+      DEFAULT_STREAM_CHUNK_SIZE
+    );
+    const entity = await right.writeFileStream(
+      key,
+      chunks,
+      plainSize,
+      statsLeft.mtimeCli,
+      statsLeft.ctimeCli ?? statsLeft.mtimeCli
+    );
+    return {
+      entity,
+      content: undefined,
+    };
+  }
+
   const content = await left.readFile(key);
 
   if (statsLeft.size === undefined || statsLeft.size === 0) {

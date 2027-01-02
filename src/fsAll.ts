@@ -2,6 +2,75 @@ import isEqual from "lodash/isEqual";
 import { nanoid } from "nanoid";
 import type { Entity } from "./baseTypes";
 
+/**
+ * 5 MiB (5,242,880 bytes) satisfies all cloud & encryption chunk alignments simultaneously:
+ * - AWS S3 Multipart minimum part size: 5 MiB (5,242,880)
+ * - Microsoft OneDrive UploadSession multiple of 320 KiB: 16 * 327,680 = 5,242,880
+ * - Google Drive Resumable Upload multiple of 256 KiB: 20 * 262,144 = 5,242,880
+ * - RClone Crypt plaintext block multiple of 64 KiB: 80 * 65,536 = 5,242,880
+ */
+export const DEFAULT_STREAM_CHUNK_SIZE = 5 * 1024 * 1024;
+export const DEFAULT_LARGE_FILE_STREAM_THRESHOLD = 15 * 1024 * 1024;
+
+/**
+ * Re-slices an arbitrary AsyncIterable<Uint8Array> into exact `targetChunkSize` byte chunks
+ * (plus a final remainder chunk if total length is not divisible by `targetChunkSize`),
+ * buffering at most `targetChunkSize` bytes in memory.
+ */
+export async function* rechunkAsyncIterable(
+  source: AsyncIterable<Uint8Array>,
+  targetChunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+): AsyncGenerator<Uint8Array> {
+  if (targetChunkSize <= 0 || !Number.isInteger(targetChunkSize)) {
+    throw new Error(`Invalid targetChunkSize=${targetChunkSize}`);
+  }
+  const queue: Uint8Array[] = [];
+  let headOffset = 0;
+  let bufferedBytes = 0;
+
+  const drainExact = (len: number): Uint8Array => {
+    if (
+      queue.length > 0 &&
+      headOffset === 0 &&
+      queue[0].byteLength === len
+    ) {
+      bufferedBytes -= len;
+      return queue.shift()!;
+    }
+    const out = new Uint8Array(len);
+    let written = 0;
+    while (written < len) {
+      const head = queue[0];
+      const avail = head.byteLength - headOffset;
+      const take = Math.min(avail, len - written);
+      out.set(head.subarray(headOffset, headOffset + take), written);
+      written += take;
+      headOffset += take;
+      bufferedBytes -= take;
+      if (headOffset >= head.byteLength) {
+        queue.shift();
+        headOffset = 0;
+      }
+    }
+    return out;
+  };
+
+  for await (const piece of source) {
+    if (piece === undefined || piece.byteLength === 0) {
+      continue;
+    }
+    queue.push(piece);
+    bufferedBytes += piece.byteLength;
+    while (bufferedBytes >= targetChunkSize) {
+      yield drainExact(targetChunkSize);
+    }
+  }
+
+  if (bufferedBytes > 0) {
+    yield drainExact(bufferedBytes);
+  }
+}
+
 export abstract class FakeFs {
   abstract kind: string;
   abstract walk(): Promise<Entity[]>;
@@ -18,6 +87,36 @@ export abstract class FakeFs {
   abstract rename(key1: string, key2: string): Promise<void>;
   abstract rm(key: string): Promise<void>;
   abstract checkConnect(callbackFunc?: any): Promise<boolean>;
+
+  resolvePlainSize(stats: Entity): number | undefined {
+    return stats.size;
+  }
+
+  supportsChunkedWrite(): Promise<boolean> | boolean {
+    return false;
+  }
+
+  supportsChunkedRead(): Promise<boolean> | boolean {
+    return false;
+  }
+
+  async writeFileStream(
+    _key: string,
+    _chunks: AsyncIterable<Uint8Array>,
+    _totalSize: number,
+    _mtime: number,
+    _ctime: number
+  ): Promise<Entity> {
+    throw new Error(`writeFileStream is not implemented for ${this.kind}`);
+  }
+
+  readFileChunks(
+    _key: string,
+    _totalSize: number,
+    _chunkSize?: number
+  ): AsyncIterable<Uint8Array> {
+    throw new Error(`readFileChunks is not implemented for ${this.kind}`);
+  }
   async checkConnectCommonOps(callbackFunc?: any) {
     try {
       console.info(`check connect: create folder`);

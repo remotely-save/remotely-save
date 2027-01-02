@@ -1,6 +1,7 @@
 import { Dropbox, DropboxAuth } from "dropbox";
 import type { DropboxResponse, DropboxResponseError, files } from "dropbox";
 import random from "lodash/random";
+import { requestUrl } from "obsidian";
 import {
   COMMAND_CALLBACK_DROPBOX,
   DROPBOX_APP_KEY,
@@ -8,7 +9,12 @@ import {
   type Entity,
   OAUTH2_FORCE_EXPIRE_MILLISECONDS,
 } from "./baseTypes";
-import { FakeFs } from "./fsAll";
+import { VALID_REQURL } from "./baseTypesObs";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "./fsAll";
 import {
   bufferToArrayBuffer,
   delay,
@@ -636,7 +642,29 @@ export class FakeFsDropbox extends FakeFs {
       .replace(/\.\d{3}Z$/, "Z");
 
     // in dropbox, we don't need to create folders before uploading! cool!
-    // TODO: filesUploadSession for larger files (>=150 MB)
+    // Use upload session automatically for >=140 MiB buffers (#1190 Dropbox 150MB single-upload limit)
+    if (content.byteLength >= 140 * 1024 * 1024) {
+      const sliceGen = async function* (): AsyncGenerator<Uint8Array> {
+        const arr = new Uint8Array(content);
+        for (
+          let offset = 0;
+          offset < arr.byteLength;
+          offset += DEFAULT_STREAM_CHUNK_SIZE
+        ) {
+          yield arr.subarray(
+            offset,
+            Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, arr.byteLength)
+          );
+        }
+      };
+      return await this._uploadStreamBySessionFromRoot(
+        key,
+        sliceGen(),
+        content.byteLength,
+        mtime,
+        origKey
+      );
+    }
 
     await retryReq(
       () =>
@@ -661,6 +689,254 @@ export class FakeFsDropbox extends FakeFs {
       }
     }
     return await this._statFromRoot(key);
+  }
+
+  async _uploadStreamBySessionFromRoot(
+    remoteKey: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    origKey: string
+  ): Promise<Entity> {
+    if (hasEmojiInText(origKey)) {
+      throw new Error(
+        `${origKey}: Error: Dropbox does not support emoji in file / folder names.`
+      );
+    }
+
+    const mtimeFixed = Math.floor(mtime / 1000.0) * 1000;
+    const mtimeStr = new Date(mtimeFixed)
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
+
+    let sessionId: string | undefined = undefined;
+    let offset = 0;
+    let pendingChunk: Uint8Array | undefined = undefined;
+
+    for await (const nextChunk of rechunkAsyncIterable(
+      chunks,
+      DEFAULT_STREAM_CHUNK_SIZE
+    )) {
+      if (nextChunk.byteLength === 0) {
+        continue;
+      }
+      if (pendingChunk === undefined) {
+        pendingChunk = nextChunk;
+        continue;
+      }
+
+      const toSend = pendingChunk;
+      pendingChunk = nextChunk;
+
+      if (sessionId === undefined) {
+        const startRsp = await retryReq(
+          () =>
+            this.dropbox.filesUploadSessionStart({
+              close: false,
+              contents: bufferToArrayBuffer(toSend),
+            }),
+          origKey
+        );
+        if (startRsp === undefined) {
+          throw new Error(`Dropbox filesUploadSessionStart returned undefined`);
+        }
+        sessionId = startRsp.result.session_id;
+        offset += toSend.byteLength;
+      } else {
+        const currentOffset = offset;
+        await retryReq(
+          () =>
+            this.dropbox.filesUploadSessionAppendV2({
+              cursor: {
+                session_id: sessionId!,
+                offset: currentOffset,
+              },
+              close: false,
+              contents: bufferToArrayBuffer(toSend),
+            }),
+          origKey
+        );
+        offset += toSend.byteLength;
+      }
+    }
+
+    const finalChunk = pendingChunk ?? new Uint8Array(0);
+    if (sessionId === undefined) {
+      // Single-chunk stream: start + finish (or single filesUpload)
+      await retryReq(
+        () =>
+          this.dropbox.filesUpload({
+            path: remoteKey,
+            contents: bufferToArrayBuffer(finalChunk),
+            mode: {
+              ".tag": "overwrite",
+            },
+            client_modified: mtimeStr,
+          }),
+        origKey
+      );
+      offset += finalChunk.byteLength;
+    } else {
+      const finishOffset = offset;
+      await retryReq(
+        () =>
+          this.dropbox.filesUploadSessionFinish({
+            cursor: {
+              session_id: sessionId!,
+              offset: finishOffset,
+            },
+            commit: {
+              path: remoteKey,
+              mode: {
+                ".tag": "overwrite",
+              },
+              client_modified: mtimeStr,
+            },
+            contents: bufferToArrayBuffer(finalChunk),
+          }),
+        origKey
+      );
+      offset += finalChunk.byteLength;
+    }
+
+    if (offset !== totalSize) {
+      throw new Error(
+        `Dropbox session upload size mismatch for ${origKey}: expected ${totalSize}, got ${offset}`
+      );
+    }
+
+    if (this.foldersCreatedBefore !== undefined) {
+      const dirs = getFolderLevels(origKey).map((x) =>
+        getDropboxPath(x, this.remoteBaseDir)
+      );
+      for (const dir of dirs) {
+        this.foldersCreatedBefore?.add(dir);
+      }
+    }
+    return await this._statFromRoot(remoteKey);
+  }
+
+  override supportsChunkedWrite(): boolean {
+    return true;
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    _ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call writeFileStream on ${key}`);
+    }
+    await this._init();
+    const uploadFile = getDropboxPath(key, this.remoteBaseDir);
+    return await this._uploadStreamBySessionFromRoot(
+      uploadFile,
+      chunks,
+      totalSize,
+      mtime,
+      key
+    );
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw new Error(`you should not call readFileChunks on folder ${key}`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    await this._init();
+    const remoteKey = getDropboxPath(key, this.remoteBaseDir);
+    const apiArgHeader = JSON.stringify({ path: remoteKey }).replace(
+      /[\u007f-\uffff]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+    );
+
+    let offset = 0;
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize) - 1;
+      const expectedLen = end - offset + 1;
+      const reqHeaders: Record<string, string> = {
+        Authorization: `Bearer ${this.dropboxConfig.accessToken}`,
+        "Dropbox-API-Arg": apiArgHeader,
+        Range: `bytes=${offset}-${end}`,
+        "Cache-Control": "no-cache",
+      };
+
+      let ab: ArrayBuffer | undefined = undefined;
+      const waitSeconds = [1, 2, 4, 8];
+      for (let attempt = 0; attempt < waitSeconds.length; attempt++) {
+        if (VALID_REQURL) {
+          const rsp = await requestUrl({
+            url: "https://content.dropboxapi.com/2/files/download",
+            method: "POST",
+            headers: reqHeaders,
+            throw: false,
+          });
+          if (rsp.status === 429 && attempt < waitSeconds.length - 1) {
+            const retrySec =
+              Number.parseInt(
+                rsp.headers["retry-after"] ||
+                  rsp.headers["Retry-After"] ||
+                  `${waitSeconds[attempt]}`
+              ) || waitSeconds[attempt];
+            await delay(retrySec * 1000);
+            continue;
+          }
+          if (rsp.status < 200 || rsp.status >= 300) {
+            throw new Error(
+              `Dropbox Range download failed (${rsp.status}) for ${key}: ${rsp.text}`
+            );
+          }
+          ab = rsp.arrayBuffer;
+          break;
+        } else {
+          const rsp = await fetch(
+            "https://content.dropboxapi.com/2/files/download",
+            {
+              method: "POST",
+              headers: reqHeaders,
+            }
+          );
+          if (rsp.status === 429 && attempt < waitSeconds.length - 1) {
+            await delay(waitSeconds[attempt] * 1000);
+            continue;
+          }
+          if (!rsp.ok) {
+            throw new Error(
+              `Dropbox Range download failed (${rsp.status}) for ${key}`
+            );
+          }
+          ab = await rsp.arrayBuffer();
+          break;
+        }
+      }
+
+      if (ab === undefined) {
+        throw new Error(`Dropbox Range download exhausted retries for ${key}`);
+      }
+      const arr = new Uint8Array(ab);
+      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+        yield arr;
+        return;
+      }
+      if (arr.byteLength === 0) {
+        throw new Error(`Dropbox Range download returned 0 bytes for ${key}`);
+      }
+      yield arr;
+      offset += arr.byteLength;
+    }
   }
 
   async readFile(key: string): Promise<ArrayBuffer> {

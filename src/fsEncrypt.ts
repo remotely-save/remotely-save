@@ -4,7 +4,11 @@ import * as rclone from "./encryptRClone";
 import { isSpecialFolderNameToSkip, isVaildText } from "./misc";
 
 import cloneDeep from "lodash/cloneDeep";
-import { FakeFs } from "./fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "./fsAll";
 
 /**
  * quick guess, no actual decryption here
@@ -361,6 +365,141 @@ export class FakeFsEncrypt extends FakeFs {
       const res = await this._decryptContent(contentEnc);
       return res;
     }
+  }
+
+  override resolvePlainSize(stats: Entity): number | undefined {
+    if (this.isPasswordEmpty()) {
+      return stats.size;
+    }
+    if (this.method === "rclone-base64") {
+      if (stats.size !== undefined) {
+        return stats.size;
+      }
+      if (stats.sizeEnc !== undefined && stats.sizeEnc >= 32) {
+        return rclone.getSizeFromEncToOrig(stats.sizeEnc);
+      }
+    }
+    return undefined;
+  }
+
+  override async supportsChunkedWrite(): Promise<boolean> {
+    if (!this.isPasswordEmpty() && this.method !== "rclone-base64") {
+      return false;
+    }
+    return await this.innerFs.supportsChunkedWrite();
+  }
+
+  override async supportsChunkedRead(): Promise<boolean> {
+    if (!this.isPasswordEmpty() && this.method !== "rclone-base64") {
+      return false;
+    }
+    return await this.innerFs.supportsChunkedRead();
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (!this.hasCacheMap) {
+      throw new Error(
+        "You have to build the cacheMap firstly for writeFileStream"
+      );
+    }
+    let keyEnc = this.cacheMapOrigToEnc[key];
+    if (keyEnc === undefined) {
+      if (this.isPasswordEmpty()) {
+        keyEnc = key;
+      } else {
+        keyEnc = await this._encryptName(key);
+      }
+      this.cacheMapOrigToEnc[key] = keyEnc;
+    }
+
+    if (this.isPasswordEmpty()) {
+      const alignedChunks = rechunkAsyncIterable(
+        chunks,
+        DEFAULT_STREAM_CHUNK_SIZE
+      );
+      const innerEntity = await this.innerFs.writeFileStream(
+        keyEnc,
+        alignedChunks,
+        totalSize,
+        mtime,
+        ctime
+      );
+      return copyEntityAndCopyKeyEncSizeEnc(innerEntity);
+    }
+
+    if (this.method === "rclone-base64") {
+      const totalSizeEnc = this._getSizeFromOrigToEnc(totalSize);
+      const encStream = this.cipherRClone!.encryptStream(chunks);
+      const alignedEncStream = rechunkAsyncIterable(
+        encStream,
+        DEFAULT_STREAM_CHUNK_SIZE
+      );
+      const innerEntity = await this.innerFs.writeFileStream(
+        keyEnc,
+        alignedEncStream,
+        totalSizeEnc,
+        mtime,
+        ctime
+      );
+      return {
+        key: key,
+        keyRaw: innerEntity.keyRaw,
+        keyEnc: innerEntity.key!,
+        mtimeCli: innerEntity.mtimeCli,
+        mtimeSvr: innerEntity.mtimeSvr,
+        size: undefined,
+        sizeEnc: innerEntity.size!,
+        sizeRaw: innerEntity.sizeRaw,
+        hash: undefined,
+        synthesizedFolder: innerEntity.synthesizedFolder,
+      };
+    }
+
+    throw new Error(
+      `writeFileStream not supported for encrypt method=${this.method}`
+    );
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (!this.hasCacheMap) {
+      throw new Error(
+        "You have to build the cacheMap firstly for readFileChunks"
+      );
+    }
+    const keyEnc = this.cacheMapOrigToEnc[key];
+    if (keyEnc === undefined) {
+      throw new Error(`no encrypted key ${key} before! cannot readFileChunks`);
+    }
+
+    if (this.isPasswordEmpty()) {
+      yield* this.innerFs.readFileChunks(keyEnc, totalSize, chunkSize);
+      return;
+    }
+
+    if (this.method === "rclone-base64") {
+      const totalSizeEnc = this._getSizeFromOrigToEnc(totalSize);
+      const rawCipherChunks = this.innerFs.readFileChunks(
+        keyEnc,
+        totalSizeEnc,
+        chunkSize
+      );
+      yield* this.cipherRClone!.decryptStream(rawCipherChunks);
+      return;
+    }
+
+    throw new Error(
+      `readFileChunks not supported for encrypt method=${this.method}`
+    );
   }
 
   async rename(key1: string, key2: string): Promise<void> {

@@ -1,5 +1,10 @@
 import { DEFAULT_DEBUG_FOLDER, type Entity } from "./baseTypes";
-import { FakeFs } from "./fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "./fsAll";
+import { nanoid } from "nanoid";
 
 import {
   type FileManager,
@@ -7,7 +12,12 @@ import {
   TFolder,
   type Vault,
 } from "obsidian";
-import { mkdirpInVault, statFix, unixTimeToStr } from "./misc";
+import {
+  bufferToArrayBuffer,
+  mkdirpInVault,
+  statFix,
+  unixTimeToStr,
+} from "./misc";
 import { listFilesInObsFolder } from "./obsFolderLister";
 import type { Profiler } from "./profiler";
 
@@ -176,6 +186,155 @@ export class FakeFsLocal extends FakeFs {
 
   async readFile(key: string): Promise<ArrayBuffer> {
     return await this.vault.adapter.readBinary(key);
+  }
+
+  override supportsChunkedRead(): boolean {
+    return (
+      typeof this.vault.adapter.getResourcePath === "function" &&
+      typeof fetch === "function"
+    );
+  }
+
+  override supportsChunkedWrite(): boolean {
+    return typeof this.vault.adapter.appendBinary === "function";
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (totalSize === 0) {
+      return;
+    }
+    const resourceUrl = this.vault.adapter.getResourcePath(key);
+    const resp = await fetch(resourceUrl);
+    if (!resp.ok) {
+      throw new Error(
+        `Failed to stream local file ${key}: HTTP ${resp.status}`
+      );
+    }
+
+    let emittedBytes = 0;
+    if (resp.body !== null && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      const rawReaderGen = async function* (): AsyncGenerator<Uint8Array> {
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              break;
+            }
+            if (value !== undefined && value.byteLength > 0) {
+              yield value;
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      };
+
+      for await (const chunk of rechunkAsyncIterable(rawReaderGen(), chunkSize)) {
+        emittedBytes += chunk.byteLength;
+        yield chunk;
+      }
+    } else {
+      const fullAb = await resp.arrayBuffer();
+      const fullArr = new Uint8Array(fullAb);
+      for (let offset = 0; offset < fullArr.byteLength; offset += chunkSize) {
+        const slice = fullArr.subarray(
+          offset,
+          Math.min(offset + chunkSize, fullArr.byteLength)
+        );
+        emittedBytes += slice.byteLength;
+        yield slice;
+      }
+    }
+
+    if (emittedBytes !== totalSize) {
+      throw new Error(
+        `Local streamed byte count mismatch for ${key}: expected ${totalSize}, got ${emittedBytes}`
+      );
+    }
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    await mkdirpInVault(key, this.vault);
+    const tempDir = ".trash";
+    if (!(await this.vault.adapter.exists(tempDir))) {
+      await this.vault.adapter.mkdir(tempDir);
+    }
+    const tempPath = `${tempDir}/.rs-part-${nanoid()}`;
+
+    const removeTempBestEffort = async () => {
+      try {
+        if (await this.vault.adapter.exists(tempPath)) {
+          if (typeof this.vault.adapter.remove === "function") {
+            await this.vault.adapter.remove(tempPath);
+          } else {
+            await this.vault.adapter.trashLocal(tempPath);
+          }
+        }
+      } catch {
+        // ignore cleanup error
+      }
+    };
+
+    try {
+      let writtenBytes = 0;
+      let chunkIdx = 0;
+      for await (const chunk of chunks) {
+        if (chunk.byteLength === 0) {
+          continue;
+        }
+        const ab = bufferToArrayBuffer(chunk);
+        if (chunkIdx === 0) {
+          await this.vault.adapter.writeBinary(tempPath, ab, {
+            mtime,
+            ctime,
+          });
+        } else {
+          await this.vault.adapter.appendBinary(tempPath, ab, {
+            mtime,
+            ctime,
+          });
+        }
+        writtenBytes += chunk.byteLength;
+        chunkIdx += 1;
+      }
+
+      if (chunkIdx === 0) {
+        await this.vault.adapter.writeBinary(tempPath, new ArrayBuffer(0), {
+          mtime,
+          ctime,
+        });
+      }
+
+      if (writtenBytes !== totalSize) {
+        throw new Error(
+          `Streamed download size mismatch for ${key}: expected ${totalSize}, got ${writtenBytes}`
+        );
+      }
+
+      if (await this.vault.adapter.exists(key)) {
+        if (typeof this.vault.adapter.remove === "function") {
+          await this.vault.adapter.remove(key);
+        } else {
+          await this.vault.adapter.trashLocal(key);
+        }
+      }
+      await this.vault.adapter.rename(tempPath, key);
+      return await this.stat(key);
+    } catch (err) {
+      await removeTempBestEffort();
+      throw err;
+    }
   }
 
   async rename(key1: string, key2: string): Promise<void> {

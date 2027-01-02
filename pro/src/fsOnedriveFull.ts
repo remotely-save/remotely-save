@@ -16,7 +16,11 @@ import {
   ONEDRIVE_CLIENT_ID,
 } from "../../src/baseTypes";
 import { VALID_REQURL } from "../../src/baseTypesObs";
-import { FakeFs } from "../../src/fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "../../src/fsAll";
 import { bufferToArrayBuffer } from "../../src/misc";
 import {
   COMMAND_CALLBACK_ONEDRIVEFULL,
@@ -932,6 +936,162 @@ export class FakeFsOnedriveFull extends FakeFs {
         await fetch(downloadUrl, { cache: "no-store" })
       ).arrayBuffer();
       return content;
+    }
+  }
+
+  override supportsChunkedWrite(): boolean {
+    return true;
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  async _putStreamChunkByRange(
+    pathFragOrig: string,
+    chunk: Uint8Array,
+    rangeStart: number,
+    totalSize: number
+  ) {
+    const theUrl = this._buildUrl(pathFragOrig);
+    const rangeEnd = rangeStart + chunk.byteLength;
+    const res = await fetch(theUrl, {
+      method: "PUT",
+      body: bufferToArrayBuffer(chunk),
+      headers: {
+        "Content-Length": `${chunk.byteLength}`,
+        "Content-Range": `bytes ${rangeStart}-${rangeEnd - 1}/${totalSize}`,
+        "Content-Type": DEFAULT_CONTENT_TYPE,
+      },
+    });
+    if (res.status >= 400) {
+      throw new Error(
+        `OneDriveFull uploadSession PUT failed (${res.status}): ${await res.text()}`
+      );
+    }
+    return (await res.json()) as DriveItem | UploadSession;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call writeFileStream on ${key}`);
+    }
+    await this._init();
+    const uploadFile = getOnedrivePath(key, this.remoteBaseDir);
+    if (totalSize === 0) {
+      return await this._writeFileFromRoot(
+        uploadFile,
+        new ArrayBuffer(0),
+        mtime,
+        ctime,
+        key,
+        this.onedriveFullConfig.emptyFile
+      );
+    }
+
+    const ctimeStr = new Date(ctime).toISOString();
+    const mtimeStr = new Date(mtime).toISOString();
+    const payload: any = {
+      item: {
+        "@microsoft.graph.conflictBehavior": "replace",
+        ...(mtime !== 0 && ctime !== 0
+          ? {
+              fileSystemInfo: {
+                lastModifiedDateTime: mtimeStr,
+                createdDateTime: ctimeStr,
+              } as FileSystemInfo,
+            }
+          : {}),
+      },
+    };
+    const s: UploadSession = await this._postJson(
+      `${uploadFile}:/createUploadSession`,
+      payload
+    );
+    const uploadUrl = s.uploadUrl!;
+    let offset = 0;
+    for await (const chunk of rechunkAsyncIterable(
+      chunks,
+      DEFAULT_STREAM_CHUNK_SIZE
+    )) {
+      if (chunk.byteLength === 0) {
+        continue;
+      }
+      await this._putStreamChunkByRange(uploadUrl, chunk, offset, totalSize);
+      offset += chunk.byteLength;
+    }
+    if (offset !== totalSize) {
+      throw new Error(
+        `OneDriveFull stream upload size mismatch for ${key}: expected ${totalSize}, got ${offset}`
+      );
+    }
+    return await this._statFromRoot(uploadFile);
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw new Error(`you should not call readFileChunks on folder ${key}`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    await this._init();
+    const downloadFile = getOnedrivePath(key, this.remoteBaseDir);
+    const rsp = await this._getJson(
+      `${downloadFile}?$select=@microsoft.graph.downloadUrl`
+    );
+    const downloadUrl: string = rsp["@microsoft.graph.downloadUrl"];
+    let offset = 0;
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize) - 1;
+      const expectedLen = end - offset + 1;
+      let ab: ArrayBuffer;
+      if (VALID_REQURL) {
+        ab = (
+          await requestUrl({
+            url: downloadUrl,
+            method: "GET",
+            headers: {
+              Range: `bytes=${offset}-${end}`,
+              "Cache-Control": "no-cache",
+            },
+          })
+        ).arrayBuffer;
+      } else {
+        const fetchRsp = await fetch(downloadUrl, {
+          method: "GET",
+          headers: {
+            Range: `bytes=${offset}-${end}`,
+          },
+          cache: "no-store",
+        });
+        if (!fetchRsp.ok) {
+          throw new Error(
+            `OneDriveFull Range GET failed (${fetchRsp.status}) for ${key}`
+          );
+        }
+        ab = await fetchRsp.arrayBuffer();
+      }
+      const arr = new Uint8Array(ab);
+      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+        yield arr;
+        return;
+      }
+      if (arr.byteLength === 0) {
+        throw new Error(`OneDriveFull Range GET returned 0 bytes for ${key}`);
+      }
+      yield arr;
+      offset += arr.byteLength;
     }
   }
 

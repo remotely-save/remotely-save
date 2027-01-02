@@ -1,7 +1,11 @@
 import {
   Cipher as CipherRCloneCryptPack,
+  add as addRCloneNonce,
+  decryptedSize,
   encryptedSize,
 } from "@fyears/rclone-crypt";
+import { rechunkAsyncIterable } from "./fsAll";
+import { bufferToArrayBuffer } from "./misc";
 
 // @ts-ignore
 import EncryptWorker from "./encryptRClone.worker";
@@ -14,6 +18,13 @@ interface RecvMsg {
 }
 
 export const getSizeFromOrigToEnc = encryptedSize;
+export const getSizeFromEncToOrig = decryptedSize;
+
+const RCLONE_MAGIC_BYTES = new TextEncoder().encode("RCLONE\x00\x00");
+const RCLONE_HEADER_SIZE = 32; // 8-byte magic + 24-byte nonce
+const RCLONE_BLOCK_DATA_SIZE = 64 * 1024; // 65,536
+const RCLONE_BLOCK_SIZE = 16 + RCLONE_BLOCK_DATA_SIZE; // 65,552
+const RCLONE_BLOCKS_PER_STREAM_BATCH = 80; // 80 * 64 KiB = 5 MiB
 
 export class CipherRclone {
   readonly password: string;
@@ -169,7 +180,8 @@ export class CipherRclone {
   }
 
   async encryptContentByCallingWorker(
-    input: ArrayBuffer
+    input: ArrayBuffer,
+    nonceBuf?: ArrayBuffer
   ): Promise<ArrayBuffer> {
     await this.prepareByCallingWorker();
     ++this.workerIdx;
@@ -179,8 +191,10 @@ export class CipherRclone {
 
       channel.port2.onmessage = (event) => {
         // console.debug("main: receiving msg in encryptContentByCallingWorker");
-        const { outputContent } = event.data as RecvMsg;
-        if (outputContent === undefined) {
+        const { outputContent, status, error } = event.data as RecvMsg;
+        if (status === "error") {
+          reject(error ?? new Error("error in encryptContentByCallingWorker"));
+        } else if (outputContent === undefined) {
           reject("unknown outputContent after encryptContentByCallingWorker");
         } else {
           resolve(outputContent);
@@ -192,13 +206,11 @@ export class CipherRclone {
         reject(event);
       };
 
-      // console.debug(
-      //   "main: before postMessage in encryptContentByCallingWorker"
-      // );
       this.workers[whichWorker].postMessage(
         {
           action: "encryptContent",
           inputContent: input,
+          nonceBuf: nonceBuf,
         },
         [
           channel.port1,
@@ -206,6 +218,116 @@ export class CipherRclone {
         ]
       );
     });
+  }
+
+  /**
+   * Stream-encrypts arbitrary plaintext chunks into an official RClone Crypt byte stream
+   * without modifying @fyears/rclone-crypt or loading the whole file in memory.
+   */
+  async *encryptStream(
+    plainChunks: AsyncIterable<Uint8Array>
+  ): AsyncGenerator<Uint8Array> {
+    const plainBatchSize =
+      RCLONE_BLOCKS_PER_STREAM_BATCH * RCLONE_BLOCK_DATA_SIZE; // 5 MiB (exact 64 KiB multiple)
+    let initialNonce: Uint8Array | undefined = undefined;
+    let blockOffset = 0;
+    let emittedAny = false;
+
+    for await (const plainBatch of rechunkAsyncIterable(
+      plainChunks,
+      plainBatchSize
+    )) {
+      emittedAny = true;
+      const blocksInBatch = Math.ceil(
+        plainBatch.byteLength / RCLONE_BLOCK_DATA_SIZE
+      );
+      if (initialNonce === undefined) {
+        const encBuf = await this.encryptContentByCallingWorker(
+          bufferToArrayBuffer(plainBatch)
+        );
+        const encArr = new Uint8Array(encBuf);
+        initialNonce = encArr.slice(8, RCLONE_HEADER_SIZE);
+        blockOffset += blocksInBatch;
+        yield encArr;
+      } else {
+        const batchNonce = initialNonce.slice();
+        addRCloneNonce(blockOffset, batchNonce);
+        const encBuf = await this.encryptContentByCallingWorker(
+          bufferToArrayBuffer(plainBatch),
+          bufferToArrayBuffer(batchNonce)
+        );
+        const encArr = new Uint8Array(encBuf);
+        blockOffset += blocksInBatch;
+        yield encArr.subarray(RCLONE_HEADER_SIZE);
+      }
+    }
+
+    if (!emittedAny) {
+      const encBuf = await this.encryptContentByCallingWorker(
+        new ArrayBuffer(0)
+      );
+      yield new Uint8Array(encBuf);
+    }
+  }
+
+  /**
+   * Stream-decrypts & Poly1305-authenticates an official RClone Crypt byte stream
+   * in 5 MiB (80 * 65,552-byte) block batches inside the existing Web Worker pool.
+   */
+  async *decryptStream(
+    encChunks: AsyncIterable<Uint8Array>
+  ): AsyncGenerator<Uint8Array> {
+    let headerBuf = new Uint8Array(RCLONE_HEADER_SIZE);
+    let headerFilled = 0;
+    let initialNonce: Uint8Array | undefined = undefined;
+
+    const stripHeaderAndForward = async function* (): AsyncGenerator<Uint8Array> {
+      for await (const piece of encChunks) {
+        if (piece === undefined || piece.byteLength === 0) {
+          continue;
+        }
+        if (headerFilled < RCLONE_HEADER_SIZE) {
+          const need = RCLONE_HEADER_SIZE - headerFilled;
+          const take = Math.min(need, piece.byteLength);
+          headerBuf.set(piece.subarray(0, take), headerFilled);
+          headerFilled += take;
+          if (headerFilled === RCLONE_HEADER_SIZE) {
+            for (let i = 0; i < RCLONE_MAGIC_BYTES.byteLength; i++) {
+              if (headerBuf[i] !== RCLONE_MAGIC_BYTES[i]) {
+                throw new Error("not an encrypted file - bad magic string");
+              }
+            }
+            initialNonce = headerBuf.slice(8, RCLONE_HEADER_SIZE);
+          }
+          if (piece.byteLength > take) {
+            yield piece.subarray(take);
+          }
+        } else {
+          yield piece;
+        }
+      }
+      if (headerFilled < RCLONE_HEADER_SIZE) {
+        throw new Error("file is too short to be encrypted");
+      }
+    };
+
+    const cipherBatchSize = RCLONE_BLOCKS_PER_STREAM_BATCH * RCLONE_BLOCK_SIZE; // 5,244,160 bytes
+    let blockOffset = 0;
+    for await (const cipherBatch of rechunkAsyncIterable(
+      stripHeaderAndForward(),
+      cipherBatchSize
+    )) {
+      const framed = new Uint8Array(RCLONE_HEADER_SIZE + cipherBatch.byteLength);
+      framed.set(RCLONE_MAGIC_BYTES, 0);
+      const batchNonce = initialNonce!.slice();
+      addRCloneNonce(blockOffset, batchNonce);
+      framed.set(batchNonce, 8);
+      framed.set(cipherBatch, RCLONE_HEADER_SIZE);
+
+      const decBuf = await this.decryptContentByCallingWorker(framed.buffer);
+      blockOffset += Math.ceil(cipherBatch.byteLength / RCLONE_BLOCK_SIZE);
+      yield new Uint8Array(decBuf);
+    }
   }
 
   async decryptContentByCallingWorker(

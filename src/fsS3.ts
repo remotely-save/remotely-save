@@ -3,6 +3,10 @@ import * as path from "path";
 import { Readable } from "stream";
 import type { PutObjectCommandInput, _Object } from "@aws-sdk/client-s3";
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  type CompletedPart,
+  CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -11,6 +15,7 @@ import {
   type ListObjectsV2CommandInput,
   PutObjectCommand,
   S3Client,
+  UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { HttpHandlerOptions } from "@aws-sdk/types";
@@ -30,7 +35,11 @@ import { VALID_REQURL } from "./baseTypesObs";
 import { bufferToArrayBuffer, getFolderLevels } from "./misc";
 
 import type { Entity } from "./baseTypes";
-import { FakeFs } from "./fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "./fsAll";
 
 ////////////////////////////////////////////////////////////////////////////////
 // special handler using Obsidian requestUrl
@@ -797,6 +806,176 @@ export class FakeFsS3 extends FakeFs {
     );
     const bodyContents = await getObjectBodyToArrayBuffer(data.Body);
     return bodyContents;
+  }
+
+  override supportsChunkedWrite(): boolean {
+    return true;
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw new Error(`you should not call writeFileStream on folder ${key}`);
+    }
+    const uploadKey = getRemoteWithPrefixPath(
+      key,
+      this.s3Config.remotePrefix ?? ""
+    );
+    const contentType =
+      mime.contentType(mime.lookup(uploadKey) || DEFAULT_CONTENT_TYPE) ||
+      DEFAULT_CONTENT_TYPE;
+    const metadata = {
+      MTime: `${mtime / 1000.0}`,
+      CTime: `${ctime / 1000.0}`,
+    };
+    const minPartSize = 5 * 1024 * 1024; // 5 MiB S3 minimum part size
+
+    if (totalSize <= minPartSize) {
+      const singleBuf = new Uint8Array(totalSize);
+      let pos = 0;
+      for await (const chunk of chunks) {
+        singleBuf.set(chunk, pos);
+        pos += chunk.byteLength;
+      }
+      if (pos !== totalSize) {
+        throw new Error(
+          `S3 stream size mismatch for ${key}: expected ${totalSize}, got ${pos}`
+        );
+      }
+      await this.s3Client.send(
+        new PutObjectCommand({
+          Bucket: this.s3Config.s3BucketName,
+          Key: uploadKey,
+          Body: singleBuf,
+          ContentType: contentType,
+          ContentLength: totalSize,
+          Metadata: metadata,
+        })
+      );
+      return await this._statFromRoot(uploadKey, totalSize);
+    }
+
+    const createRsp = await this.s3Client.send(
+      new CreateMultipartUploadCommand({
+        Bucket: this.s3Config.s3BucketName,
+        Key: uploadKey,
+        ContentType: contentType,
+        Metadata: metadata,
+      })
+    );
+    const uploadId = createRsp.UploadId;
+    if (!uploadId) {
+      throw new Error(`S3 CreateMultipartUpload returned no UploadId for ${key}`);
+    }
+
+    const completedParts: CompletedPart[] = [];
+    let partNumber = 1;
+    let uploadedBytes = 0;
+    try {
+      for await (const partChunk of rechunkAsyncIterable(chunks, minPartSize)) {
+        if (partChunk.byteLength === 0) {
+          continue;
+        }
+        const partRsp = await this.s3Client.send(
+          new UploadPartCommand({
+            Bucket: this.s3Config.s3BucketName,
+            Key: uploadKey,
+            UploadId: uploadId,
+            PartNumber: partNumber,
+            Body: partChunk,
+            ContentLength: partChunk.byteLength,
+          })
+        );
+        completedParts.push({
+          ETag: partRsp.ETag,
+          PartNumber: partNumber,
+        });
+        uploadedBytes += partChunk.byteLength;
+        partNumber += 1;
+      }
+
+      if (uploadedBytes !== totalSize) {
+        throw new Error(
+          `S3 multipart size mismatch for ${key}: expected ${totalSize}, got ${uploadedBytes}`
+        );
+      }
+
+      await this.s3Client.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: this.s3Config.s3BucketName,
+          Key: uploadKey,
+          UploadId: uploadId,
+          MultipartUpload: {
+            Parts: completedParts,
+          },
+        })
+      );
+    } catch (err) {
+      try {
+        await this.s3Client.send(
+          new AbortMultipartUploadCommand({
+            Bucket: this.s3Config.s3BucketName,
+            Key: uploadKey,
+            UploadId: uploadId,
+          })
+        );
+      } catch {
+        // best-effort abort cleanup
+      }
+      throw err;
+    }
+
+    return await this._statFromRoot(uploadKey, totalSize);
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw new Error(`you should not call readFileChunks on folder ${key}`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    const downloadKey = getRemoteWithPrefixPath(
+      key,
+      this.s3Config.remotePrefix ?? ""
+    );
+    let offset = 0;
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize) - 1;
+      const expectedLen = end - offset + 1;
+      const data = await this.s3Client.send(
+        new GetObjectCommand({
+          Bucket: this.s3Config.s3BucketName,
+          Key: downloadKey,
+          Range: `bytes=${offset}-${end}`,
+        })
+      );
+      const ab = await getObjectBodyToArrayBuffer(data.Body);
+      const arr = new Uint8Array(ab);
+      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+        // Legacy S3-compatible endpoint ignored Range and returned 200 full body
+        yield arr;
+        return;
+      }
+      if (arr.byteLength === 0) {
+        throw new Error(`S3 Range download returned 0 bytes for ${key}`);
+      }
+      yield arr;
+      offset += arr.byteLength;
+    }
   }
 
   async rename(key1: string, key2: string): Promise<void> {

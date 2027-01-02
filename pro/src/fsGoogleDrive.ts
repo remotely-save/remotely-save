@@ -7,8 +7,13 @@ import * as mime from "mime-types";
 import { requestUrl } from "obsidian";
 import PQueue from "p-queue";
 import { DEFAULT_CONTENT_TYPE, type Entity } from "../../src/baseTypes";
-import { FakeFs } from "../../src/fsAll";
 import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "../../src/fsAll";
+import {
+  bufferToArrayBuffer,
   getFolderLevels,
   splitFileSizeToChunkRanges,
   unixTimeToStr,
@@ -689,6 +694,172 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
     const res2 = await res1.arrayBuffer();
     return res2;
+  }
+
+  override supportsChunkedWrite(): boolean {
+    return true;
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw Error(`should not call writeFileStream on ${key}`);
+    }
+    await this._init();
+
+    const contentType =
+      mime.contentType(mime.lookup(key) || DEFAULT_CONTENT_TYPE) ||
+      DEFAULT_CONTENT_TYPE;
+
+    let parentID: string | undefined = undefined;
+    let parentFolderPath: string | undefined = undefined;
+    const folderLevels = getFolderLevels(key);
+    if (folderLevels.length === 0) {
+      parentID = this.baseDirID;
+      parentFolderPath = "";
+    } else {
+      parentFolderPath = `${folderLevels[folderLevels.length - 1]}/`;
+      if (!(parentFolderPath in this.keyToGDEntity)) {
+        throw Error(
+          `parent of ${key}: ${parentFolderPath} is not created before??`
+        );
+      }
+      parentID = this.keyToGDEntity[parentFolderPath].id;
+    }
+
+    const fileItself = key.split("/").pop()!;
+    const meta: any = {
+      name: fileItself,
+      modifiedTime: unixTimeToStr(mtime, true),
+      createdTime: unixTimeToStr(ctime, true),
+      parents: [parentID],
+    };
+    const bodyStr = JSON.stringify(meta);
+    const headers: HeadersInit = {
+      Authorization: `Bearer ${await this._getAccessToken()}`,
+      "Content-Type": "application/json",
+      "Content-Length": `${bodyStr.length}`,
+      "X-Upload-Content-Type": contentType,
+      "X-Upload-Content-Length": `${totalSize}`,
+    };
+    const res = await fetch(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum",
+      {
+        method: "POST",
+        headers: headers,
+        body: bodyStr,
+      }
+    );
+    if (res.status !== 200) {
+      throw Error(
+        `create resumable file ${key} failed! meta=${JSON.stringify(meta)}`
+      );
+    }
+    const uploadLocation = res.headers.get("Location");
+    if (uploadLocation === null || !uploadLocation.startsWith("http")) {
+      throw Error(
+        `create resumable file ${key} missing Location header for ${key}`
+      );
+    }
+
+    let entity: GDEntity | undefined = undefined;
+    let offset = 0;
+    // DEFAULT_STREAM_CHUNK_SIZE (5 MiB = 5,242,880) is an exact multiple of 256 KiB (262,144 * 20)
+    for await (const chunk of rechunkAsyncIterable(
+      chunks,
+      DEFAULT_STREAM_CHUNK_SIZE
+    )) {
+      if (chunk.byteLength === 0) {
+        continue;
+      }
+      const end = offset + chunk.byteLength - 1;
+      const putRes = await fetch(uploadLocation, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${await this._getAccessToken()}`,
+          "Content-Length": `${chunk.byteLength}`,
+          "Content-Range": `bytes ${offset}-${end}/${totalSize}`,
+        },
+        body: bufferToArrayBuffer(chunk),
+      });
+      if (putRes.status >= 400 && putRes.status <= 599) {
+        throw Error(
+          `upload resumable chunk ${offset}-${end} for ${key} failed (${putRes.status})`
+        );
+      }
+      if (putRes.status === 200 || putRes.status === 201) {
+        const res2: File = await putRes.json();
+        if (res2.id) {
+          entity = fromFileToGDEntity(res2, parentID, parentFolderPath);
+          this.keyToGDEntity[key] = entity;
+        }
+      }
+      offset += chunk.byteLength;
+    }
+
+    if (offset !== totalSize || entity === undefined) {
+      throw Error(
+        `something goes wrong while stream-uploading large file ${key} (offset=${offset}/${totalSize})`
+      );
+    }
+    return entity;
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call readFileChunks on ${key}`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    await this._init();
+    const fileID = this.keyToGDEntity[key]?.id;
+    if (fileID === undefined) {
+      throw Error(`no fileID found for key=${key}`);
+    }
+    let offset = 0;
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize) - 1;
+      const expectedLen = end - offset + 1;
+      const res1 = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${fileID}?alt=media`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${await this._getAccessToken()}`,
+            Range: `bytes=${offset}-${end}`,
+          },
+        }
+      );
+      if (res1.status !== 206 && res1.status !== 200) {
+        throw Error(
+          `cannot Range-download ${key} using fileID=${fileID} (status=${res1.status})`
+        );
+      }
+      const arr = new Uint8Array(await res1.arrayBuffer());
+      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+        yield arr;
+        return;
+      }
+      if (arr.byteLength === 0) {
+        throw Error(`Google Drive Range download returned 0 bytes for ${key}`);
+      }
+      yield arr;
+      offset += arr.byteLength;
+    }
   }
 
   async rename(key1: string, key2: string): Promise<void> {

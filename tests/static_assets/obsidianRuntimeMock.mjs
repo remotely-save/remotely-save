@@ -3,6 +3,7 @@ import http from "http";
 import https from "https";
 import Module from "module";
 import path from "path";
+import { Readable } from "stream";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
@@ -74,10 +75,27 @@ function rewriteUrl(rawUrl) {
   return str;
 }
 
+const localVaultResourceResolvers = new Map();
+let localVaultSeq = 0;
+
 const origFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   if (typeof input === "string" || input instanceof URL) {
-    return origFetch(rewriteUrl(String(input)), init);
+    const rawStr = String(input);
+    for (const [prefix, resolver] of localVaultResourceResolvers.entries()) {
+      if (rawStr.startsWith(prefix)) {
+        const rel = decodeURIComponent(rawStr.slice(prefix.length));
+        const diskPath = resolver(rel);
+        if (!fs.existsSync(diskPath)) {
+          return new Response("Not Found", { status: 404 });
+        }
+        const nodeStream = fs.createReadStream(diskPath, {
+          highWaterMark: 64 * 1024,
+        });
+        return new Response(Readable.toWeb(nodeStream), { status: 200 });
+      }
+    }
+    return origFetch(rewriteUrl(rawStr), init);
   }
   return origFetch(input, init);
 };
@@ -495,8 +513,72 @@ Module._load = function patchedLoad(request, parent, isMain) {
     return obsidianMockModule;
   }
   if (typeof request === "string" && /\.worker(?:\.ts)?$/.test(request)) {
+    const { Cipher: RCloneCipher } = require("@fyears/rclone-crypt");
     class MockInlineWorker {
-      postMessage() {}
+      constructor() {
+        this._cipher = new RCloneCipher("base64");
+      }
+      postMessage(data, transfer) {
+        const port = Array.isArray(transfer) ? transfer[0] : undefined;
+        if (!port || typeof port.postMessage !== "function") {
+          return;
+        }
+        (async () => {
+          try {
+            const {
+              action,
+              dataKeyBuf,
+              nameKeyBuf,
+              nameTweakBuf,
+              inputName,
+              inputContent,
+              nonceBuf,
+            } = data || {};
+            if (action === "prepare") {
+              this._cipher.updateInternalKey(
+                new Uint8Array(dataKeyBuf),
+                new Uint8Array(nameKeyBuf),
+                new Uint8Array(nameTweakBuf)
+              );
+              port.postMessage({ status: "ok" });
+            } else if (action === "encryptName") {
+              const outputName = await this._cipher.encryptFileName(inputName);
+              port.postMessage({ status: "ok", outputName });
+            } else if (action === "decryptName") {
+              const outputName = await this._cipher.decryptFileName(inputName);
+              port.postMessage({ status: "ok", outputName });
+            } else if (action === "encryptContent") {
+              const nonce =
+                nonceBuf !== undefined ? new Uint8Array(nonceBuf) : undefined;
+              const enc = await this._cipher.encryptData(
+                new Uint8Array(inputContent),
+                nonce
+              );
+              const out = enc.buffer.slice(
+                enc.byteOffset,
+                enc.byteOffset + enc.byteLength
+              );
+              port.postMessage({ status: "ok", outputContent: out });
+            } else if (action === "decryptContent") {
+              const dec = await this._cipher.decryptData(
+                new Uint8Array(inputContent)
+              );
+              const out = dec.buffer.slice(
+                dec.byteOffset,
+                dec.byteOffset + dec.byteLength
+              );
+              port.postMessage({ status: "ok", outputContent: out });
+            } else {
+              port.postMessage({
+                status: "error",
+                error: `Unknown worker action=${action}`,
+              });
+            }
+          } catch (error) {
+            port.postMessage({ status: "error", error });
+          }
+        })();
+      }
       terminate() {}
       addEventListener() {}
       removeEventListener() {}
@@ -512,11 +594,19 @@ Module._load = function patchedLoad(request, parent, isMain) {
 export function createDiskBackedObsidianVault(rootDir, vaultName = "TestVault") {
   fs.mkdirSync(rootDir, { recursive: true });
   const trashedPaths = [];
+  const adapterStats = {
+    readBinaryCalls: 0,
+    writeBinaryCalls: 0,
+    appendBinaryCalls: 0,
+    getResourcePathCalls: 0,
+  };
+  const resourcePrefix = `app://local-vault-${++localVaultSeq}/`;
 
   const toDiskPath = (rel) => {
     const clean = rel.replace(/^\/+/, "").replace(/\/+$/, "");
     return clean === "" ? rootDir : path.join(rootDir, clean);
   };
+  localVaultResourceResolvers.set(resourcePrefix, toDiskPath);
 
   const applyTimes = (diskPath, options) => {
     if (options && (options.mtime || options.ctime)) {
@@ -569,21 +659,33 @@ export function createDiskBackedObsidianVault(rootDir, vaultName = "TestVault") 
     async mkdir(rel) {
       fs.mkdirSync(toDiskPath(rel), { recursive: true });
     },
+    getResourcePath(rel) {
+      adapterStats.getResourcePathCalls += 1;
+      const clean = rel.replace(/^\/+/, "");
+      return `${resourcePrefix}${encodeURIComponent(clean)}`;
+    },
     async readBinary(rel) {
+      adapterStats.readBinaryCalls += 1;
       const buf = fs.readFileSync(toDiskPath(rel));
       return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     },
     async writeBinary(rel, content, options) {
+      adapterStats.writeBinaryCalls += 1;
       const dp = toDiskPath(rel);
       fs.mkdirSync(path.dirname(dp), { recursive: true });
       fs.writeFileSync(dp, Buffer.from(content));
       applyTimes(dp, options);
     },
     async appendBinary(rel, chunk, options) {
+      adapterStats.appendBinaryCalls += 1;
       const dp = toDiskPath(rel);
       fs.mkdirSync(path.dirname(dp), { recursive: true });
       fs.appendFileSync(dp, Buffer.from(chunk));
       applyTimes(dp, options);
+    },
+    async remove(rel) {
+      const dp = toDiskPath(rel);
+      fs.rmSync(dp, { recursive: true, force: true });
     },
     async rename(rel1, rel2) {
       const dp1 = toDiskPath(rel1);
@@ -662,7 +764,7 @@ export function createDiskBackedObsidianVault(rootDir, vaultName = "TestVault") 
     },
   };
 
-  return { vault, fileManager, trashedPaths, toDiskPath };
+  return { vault, fileManager, trashedPaths, toDiskPath, adapterStats };
 }
 
 /**
