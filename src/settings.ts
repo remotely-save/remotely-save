@@ -842,20 +842,15 @@ export const wrapTextWithPasswordHide = (text: TextComponent) => {
  * so that each group can be collapsed and expanded by the user.
  * The first <h2> of the section is used as the title of the group.
  */
-const makeSettingsSectionCollapsible = (
-  sectionEl: HTMLElement,
-  startExpanded: boolean
-) => {
+const makeSettingsSectionCollapsible = (sectionEl: HTMLElement) => {
   const titleEl = sectionEl.querySelector("h2");
   if (titleEl === null) {
     return;
   }
 
+  // every group starts collapsed, the user expands the one they need
   const detailsEl = document.createElement("details");
   detailsEl.classList.add("settings-collapsible");
-  if (startExpanded) {
-    detailsEl.setAttribute("open", "");
-  }
 
   const summaryEl = document.createElement("summary");
   summaryEl.classList.add("settings-collapsible-summary");
@@ -3101,28 +3096,27 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
     //////////////////////////////////////////////////
 
     // all the sections are created above, so they can be wrapped here.
-    // the remote services are expanded by default,
-    // while the advanced/import-export/debug groups are collapsed.
-    const collapsibleSections: [HTMLElement, boolean][] = [
-      [s3Div, true],
-      [dropboxDiv, true],
-      [onedriveDiv, true],
-      [onedriveFullDiv, true],
-      [webdavDiv, true],
-      [webdisDiv, true],
-      [googleDriveDiv, true],
-      [boxDiv, true],
-      [pCloudDiv, true],
-      [yandexDiskDiv, true],
-      [koofrDiv, true],
-      [azureBlobStorageDiv, true],
-      [basicDiv, true],
-      [advDiv, false],
-      [importExportDiv, false],
-      [debugDiv, false],
+    // every group starts collapsed by default.
+    const collapsibleSections: HTMLElement[] = [
+      s3Div,
+      dropboxDiv,
+      onedriveDiv,
+      onedriveFullDiv,
+      webdavDiv,
+      webdisDiv,
+      googleDriveDiv,
+      boxDiv,
+      pCloudDiv,
+      yandexDiskDiv,
+      koofrDiv,
+      azureBlobStorageDiv,
+      basicDiv,
+      advDiv,
+      importExportDiv,
+      debugDiv,
     ];
-    for (const [sectionEl, startExpanded] of collapsibleSections) {
-      makeSettingsSectionCollapsible(sectionEl, startExpanded);
+    for (const sectionEl of collapsibleSections) {
+      makeSettingsSectionCollapsible(sectionEl);
     }
   }
 

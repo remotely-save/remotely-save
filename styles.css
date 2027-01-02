@@ -265,3 +265,33 @@
 .settings-collapsible-content {
   padding-left: 4px;
 }
+
+.remotely-save-sync-progress {
+  min-width: 240px;
+}
+
+.remotely-save-sync-progress-phase {
+  font-weight: var(--h2-weight, 700);
+  margin-bottom: 6px;
+}
+
+.remotely-save-sync-progress-bar {
+  height: 6px;
+  border-radius: 3px;
+  background-color: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.remotely-save-sync-progress-fill {
+  width: 0%;
+  height: 100%;
+  background-color: var(--interactive-accent);
+  transition: width 0.15s linear;
+}
+
+.remotely-save-sync-progress-text {
+  margin-top: 6px;
+  font-size: var(--font-ui-smaller, 0.85em);
+  color: var(--text-muted);
+  word-break: break-all;
+}

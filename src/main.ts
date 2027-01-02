@@ -223,6 +223,11 @@ export default class RemotelySavePlugin extends Plugin {
   oauth2Info!: OAuth2Info;
   currLogLevel!: string;
   currSyncMsg?: string;
+  syncProgressNotice?: Notice;
+  syncProgressPhaseEl?: HTMLElement;
+  syncProgressFillEl?: HTMLElement;
+  syncProgressTextEl?: HTMLElement;
+  syncProgressLastUpdateAt = 0;
   syncRibbon?: HTMLElement;
   autoRunIntervalID?: number;
   syncOnSaveIntervalID?: number;
@@ -433,6 +438,10 @@ export default class RemotelySavePlugin extends Plugin {
       everythingOk: boolean
     ) => {
       if (step === 1) {
+        this.startSyncProgress();
+      }
+      this.updateSyncProgressPhase(step, s);
+      if (step === 1) {
         // change status to "syncing..." on statusbar
         this.updateLastSyncMsg(s, "syncing", -1, -1);
       } else if (step === 8 && everythingOk) {
@@ -443,6 +452,9 @@ export default class RemotelySavePlugin extends Plugin {
         const ts = Date.now();
         await upsertLastFailedSyncTimeByVault(this.db, this.vaultRandomID, ts);
         this.updateLastSyncMsg(s, "not_syncing", null, ts);
+      }
+      if (step === 8) {
+        this.finishSyncProgress(everythingOk);
       }
     };
 
@@ -466,6 +478,7 @@ export default class RemotelySavePlugin extends Plugin {
         decision,
         triggerSource
       );
+      this.updateSyncProgress(realCounter, realTotalCount, pathName);
     };
 
     if (this.isSyncing) {
@@ -1992,6 +2005,115 @@ export default class RemotelySavePlugin extends Plugin {
       this.statusBarElement.setText(shortMsg);
       this.statusBarElement.setAttribute("aria-label", longMsg);
     }
+  }
+
+  /**
+   * A persistent notice which shows the phase, a progress bar and the
+   * current file while syncing, so that the user can tell it is progressing.
+   */
+  startSyncProgress() {
+    if (this.syncProgressNotice !== undefined) {
+      return;
+    }
+    const notice = new Notice("", 0);
+    const el = notice.noticeEl;
+    el.addClass("remotely-save-sync-progress");
+    this.syncProgressPhaseEl = el.createEl("div", {
+      cls: "remotely-save-sync-progress-phase",
+    });
+    const barEl = el.createEl("div", {
+      cls: "remotely-save-sync-progress-bar",
+    });
+    this.syncProgressFillEl = barEl.createEl("div", {
+      cls: "remotely-save-sync-progress-fill",
+    });
+    this.syncProgressTextEl = el.createEl("div", {
+      cls: "remotely-save-sync-progress-text",
+    });
+    this.syncProgressTextEl.setText(
+      this.i18n.t("syncrun_progress_waiting" as TransItemType)
+    );
+    this.syncProgressNotice = notice;
+    this.syncProgressLastUpdateAt = 0;
+  }
+
+  updateSyncProgressPhase(step: number, s: SyncTriggerSourceType) {
+    if (this.syncProgressPhaseEl === undefined) {
+      return;
+    }
+    const keys = [
+      "syncrun_progress_phase1",
+      "syncrun_progress_phase2",
+      "syncrun_progress_phase3",
+      "syncrun_progress_phase4",
+      "syncrun_progress_phase5",
+      "syncrun_progress_phase6",
+      "syncrun_progress_phase7",
+      "syncrun_progress_phase8",
+    ] as TransItemType[];
+    const idx = Math.min(Math.max(step, 1), keys.length) - 1;
+    let key = keys[idx];
+    if (step === 7 && s === "dry") {
+      key = "syncrun_progress_phase7dry" as TransItemType;
+    }
+    this.syncProgressPhaseEl.setText(
+      `${this.i18n.t(key)} (${idx + 1}/8)`
+    );
+  }
+
+  updateSyncProgress(i: number, totalCount: number, pathName: string) {
+    if (this.syncProgressTextEl === undefined || totalCount <= 0) {
+      return;
+    }
+    // syncing many small files can fire this very often, so throttle the dom updates
+    const now = Date.now();
+    if (
+      i < totalCount &&
+      now - this.syncProgressLastUpdateAt < 100
+    ) {
+      return;
+    }
+    this.syncProgressLastUpdateAt = now;
+    const percent = Math.max(
+      0,
+      Math.min(100, Math.round((i / totalCount) * 100))
+    );
+    if (this.syncProgressFillEl !== undefined) {
+      this.syncProgressFillEl.style.width = `${percent}%`;
+    }
+    this.syncProgressTextEl.setText(
+      this.i18n.t("syncrun_progress_current" as TransItemType, {
+        current: `${i}`,
+        total: `${totalCount}`,
+        path: pathName,
+      })
+    );
+  }
+
+  finishSyncProgress(everythingOk: boolean) {
+    const notice = this.syncProgressNotice;
+    if (notice === undefined) {
+      return;
+    }
+    if (everythingOk && this.syncProgressFillEl !== undefined) {
+      this.syncProgressFillEl.style.width = "100%";
+    }
+    if (this.syncProgressPhaseEl !== undefined) {
+      this.syncProgressPhaseEl.setText(
+        this.i18n.t(
+          (everythingOk
+            ? "syncrun_progress_phase_done"
+            : "syncrun_progress_phase_failed") as TransItemType
+        )
+      );
+    }
+    this.syncProgressNotice = undefined;
+    this.syncProgressPhaseEl = undefined;
+    this.syncProgressFillEl = undefined;
+    this.syncProgressTextEl = undefined;
+    window.setTimeout(() => {
+      notice.hide();
+    }, 2500);
   }
 
   updateLastSyncMsg(
