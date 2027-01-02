@@ -14,6 +14,8 @@ import {
   startApacheDigestWebdavServer,
   startAzuriteServer,
   startDufsServer,
+  startKoofrContractServer,
+  startVercelEmulateGoogleServer,
   startVersityGwServer,
   startWebdisServer,
   waitNextWallClockSecond,
@@ -27,6 +29,11 @@ import {
   DEFAULT_AZUREBLOBSTORAGE_CONFIG,
   FakeFsAzureBlobStorage,
 } from "../../pro/src/fsAzureBlobStorage";
+import {
+  DEFAULT_GOOGLEDRIVE_CONFIG,
+  FakeFsGoogleDrive,
+} from "../../pro/src/fsGoogleDrive";
+import { DEFAULT_KOOFR_CONFIG, FakeFsKoofr } from "../../pro/src/fsKoofr";
 import { syncer } from "../../pro/src/sync";
 import { FakeFsEncrypt } from "../../src/fsEncrypt";
 import { FakeFsLocal } from "../../src/fsLocal";
@@ -201,6 +208,8 @@ function makePluginSettings({
   webdavConfig,
   webdisConfig,
   azureBlobConfig,
+  koofrConfig,
+  googleDriveConfig,
   password,
   encryptionMethod,
   enabledProFeatures = [],
@@ -211,6 +220,9 @@ function makePluginSettings({
     webdis: webdisConfig ?? structuredClone(DEFAULT_WEBDIS_CONFIG),
     azureblobstorage:
       azureBlobConfig ?? structuredClone(DEFAULT_AZUREBLOBSTORAGE_CONFIG),
+    koofr: koofrConfig ?? structuredClone(DEFAULT_KOOFR_CONFIG),
+    googledrive:
+      googleDriveConfig ?? structuredClone(DEFAULT_GOOGLEDRIVE_CONFIG),
     password,
     serviceType,
     currLogLevel: "info",
@@ -271,6 +283,10 @@ async function assertEncryptedStorageHasNoPlaintextLeak({
   azuriteServer,
   azureContainerName,
   azureEffectivePrefix,
+  koofrServer,
+  koofrEffectiveNamespace,
+  googleServer,
+  googleEffectiveNamespace,
   plainNeedle = "研发 100% 计划",
 }) {
   if (backend === "s3") {
@@ -322,6 +338,26 @@ async function assertEncryptedStorageHasNoPlaintextLeak({
         `Encrypted Azurite storage leaked plaintext blob name: ${bName}`
       );
     }
+  } else if (backend === "koofr") {
+    const paths = koofrServer.listPathsUnder(`/${koofrEffectiveNamespace}`);
+    for (const p of paths) {
+      assert.equal(
+        p.includes("readme.md") || p.includes(plainNeedle),
+        false,
+        `Encrypted Koofr storage leaked plaintext path: ${p}`
+      );
+    }
+  } else if (backend === "googledrive") {
+    const gdNames = await googleServer.listVisibleNamesUnder(
+      googleEffectiveNamespace
+    );
+    for (const nm of gdNames) {
+      assert.equal(
+        nm.includes("readme.md") || nm.includes(plainNeedle),
+        false,
+        `Encrypted Google Drive (Vercel emulate) storage leaked plaintext name: ${nm}`
+      );
+    }
   }
 }
 
@@ -337,6 +373,8 @@ async function runSingleMatrixCell({
   apachePrefixedServer,
   webdisServer,
   azuriteServer,
+  koofrServer,
+  googleServer,
   rcloneCli,
 }) {
   const label = `[Cell #${String(cellIdx + 1).padStart(
@@ -385,6 +423,10 @@ async function runSingleMatrixCell({
   let azureContainerSasUrl = "";
   let azurePrefix = "";
   let azureEffectivePrefix = "";
+  let koofrBaseDir = "";
+  let koofrEffectiveNamespace = "";
+  let googleBaseDir = "";
+  let googleEffectiveNamespace = "";
   let buildRemoteFs;
   let settings;
 
@@ -536,6 +578,68 @@ async function runSingleMatrixCell({
     });
     buildRemoteFs = () =>
       new FakeFsAzureBlobStorage(azureBlobConfig, sharedVaultName);
+  } else if (backend === "koofr") {
+    koofrServer.resetStore();
+    koofrBaseDir = withPrefix ? `/org-team-${cellIdx}/sub-vault/` : "";
+    koofrEffectiveNamespace = withPrefix
+      ? `org-team-${cellIdx}/sub-vault`
+      : sharedVaultName;
+    if (withPrefix) {
+      koofrServer.writeRawFile(
+        `/other-tenant-${cellIdx}/untouched.txt`,
+        "sibling-koofr-must-survive"
+      );
+    }
+    const koofrConfig = {
+      ...structuredClone(DEFAULT_KOOFR_CONFIG),
+      api: koofrServer.api,
+      accessToken: koofrServer.accessToken,
+      refreshToken: koofrServer.refreshToken,
+      // Exercise OAuth2 refresh_token rotation on prefixed cells!
+      accessTokenExpiresAtTimeMs: withPrefix ? 0 : Date.now() + 3600000,
+      accessTokenExpiresInMs: 3600000,
+      remoteBaseDir: koofrBaseDir,
+    };
+    settings = makePluginSettings({
+      serviceType: "koofr",
+      koofrConfig,
+      password,
+      encryptionMethod,
+      enabledProFeatures: makeOfflineProEntitlement("feature-koofr"),
+    });
+    buildRemoteFs = () =>
+      new FakeFsKoofr(koofrConfig, sharedVaultName, async () => {});
+  } else if (backend === "googledrive") {
+    googleBaseDir = withPrefix
+      ? `/gd-team-${cellIdx}/sub-vault/`
+      : `GDVaultCell${cellIdx}`;
+    googleEffectiveNamespace = withPrefix
+      ? `gd-team-${cellIdx}/sub-vault`
+      : `GDVaultCell${cellIdx}`;
+    const googleDriveConfig = {
+      ...structuredClone(DEFAULT_GOOGLEDRIVE_CONFIG),
+      apiBaseUrl: googleServer.apiBaseUrl,
+      oauthBaseUrl: googleServer.oauthBaseUrl,
+      accessToken: googleServer.accessToken,
+      refreshToken: googleServer.refreshToken,
+      // Exercise OAuth2 refresh_token rotation against vercel-labs/emulate on prefixed cells!
+      accessTokenExpiresAtTimeMs: withPrefix ? 0 : Date.now() + 3600000,
+      accessTokenExpiresInMs: 3600000,
+      remoteBaseDir: googleBaseDir,
+    };
+    settings = makePluginSettings({
+      serviceType: "googledrive",
+      googleDriveConfig,
+      password,
+      encryptionMethod,
+      enabledProFeatures: makeOfflineProEntitlement("feature-google_drive"),
+    });
+    buildRemoteFs = () =>
+      new FakeFsGoogleDrive(
+        googleDriveConfig,
+        sharedVaultName,
+        async () => {}
+      );
   }
 
   try {
@@ -591,6 +695,10 @@ async function runSingleMatrixCell({
         azuriteServer,
         azureContainerName,
         azureEffectivePrefix,
+        koofrServer,
+        koofrEffectiveNamespace,
+        googleServer,
+        googleEffectiveNamespace,
       });
     }
 
@@ -605,7 +713,11 @@ async function runSingleMatrixCell({
     // =========================================================================
     // Stage 2: Server modified files (both content changes AND filename rename)
     // =========================================================================
-    if (backend !== "webdis" && backend !== "azureblobstorage") {
+    if (
+      backend === "s3" ||
+      backend === "webdav" ||
+      backend === "webdav-apache-digest"
+    ) {
       // Explicitly test same-byte-length overwrite across a 1s HTTP Last-Modified tick on S3/WebDAV
       await waitNextWallClockSecond();
     }
@@ -673,7 +785,7 @@ async function runSingleMatrixCell({
     // =========================================================================
     clientA.writeFile(
       "资料库 🚀/研发 100% 计划.md",
-      "第二版：本地修改内容 + 200% 覆盖测试 ✨\n"
+      "第二版：本地修改内容 + 200% 覆盖测试（跨越 AES-256-CBC 16 字节分组边界） ✨\n"
     );
     // Truncate previously non-empty file back to 0 bytes!
     clientA.writeFile("zero-empty.md", "");
@@ -1104,6 +1216,128 @@ async function runSingleMatrixCell({
           clientA.snapshot().files,
           `${label} Stage 7b (Client B matches Client A after official rclone Azurite mutations)`
         );
+      } else if (backend === "koofr") {
+        const cipherExportDir = path.join(cellTmp, "koofr-raw-cipher");
+        koofrServer.exportPrefixToDir(koofrEffectiveNamespace, cipherExportDir);
+        rcloneConfPath = rcloneCli.createLocalDirCryptConfig({
+          cipherDir: cipherExportDir,
+          cryptPassword: password,
+        });
+        rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(rcloneDecryptOutDir).files,
+          clientA.snapshot().files,
+          `${label} Stage 7a (official rclone CLI decrypts plugin Koofr ciphertexts & filenames)`
+        );
+
+        const stageSrc = path.join(cellTmp, "rclone-koofr-src");
+        fs.mkdirSync(path.join(stageSrc, "rclone官方直传 🚀", "子目录"), {
+          recursive: true,
+        });
+        const stageFiles = [
+          [
+            path.join(
+              stageSrc,
+              "rclone官方直传 🚀",
+              "子目录",
+              "koofr-rclone 100%.md"
+            ),
+            "Encrypted by official rclone CLI and stored in Koofr!\n",
+          ],
+          [
+            path.join(stageSrc, "rclone官方直传 🚀", "exact-64k.bin"),
+            makeDeterministicBuffer(65536, 0x33445566),
+          ],
+          [
+            path.join(stageSrc, "readme.md"),
+            "# Readme\nOverwritten by official rclone CLI via Koofr!\n",
+          ],
+        ];
+        const newerStageDt = new Date(1799000000000);
+        for (const [fp, data] of stageFiles) {
+          fs.writeFileSync(fp, data);
+          fs.utimesSync(fp, newerStageDt, newerStageDt);
+        }
+        rcloneCli.run(rcloneConfPath, ["copy", stageSrc, "cryptremote:"]);
+        rcloneCli.run(rcloneConfPath, [
+          "moveto",
+          "cryptremote:zero-empty.md",
+          "cryptremote:rclone-koofr-renamed.md",
+        ]);
+        koofrServer.importDirToPrefix(cipherExportDir, koofrEffectiveNamespace);
+
+        await clientA.sync();
+        await clientB.sync();
+        rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
+        assertFileMapsEqual(
+          clientA.snapshot().files,
+          snapshotVisibleTree(rcloneDecryptOutDir).files,
+          `${label} Stage 7b (plugin recognizes, downloads, and decrypts official rclone ciphertexts from Koofr)`
+        );
+      } else if (backend === "googledrive") {
+        const cipherExportDir = path.join(cellTmp, "gdrive-raw-cipher");
+        await googleServer.exportFolderToDir(
+          googleEffectiveNamespace,
+          cipherExportDir
+        );
+        rcloneConfPath = rcloneCli.createLocalDirCryptConfig({
+          cipherDir: cipherExportDir,
+          cryptPassword: password,
+        });
+        rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(rcloneDecryptOutDir).files,
+          clientA.snapshot().files,
+          `${label} Stage 7a (official rclone CLI decrypts plugin Google Drive ciphertexts & filenames)`
+        );
+
+        const stageSrc = path.join(cellTmp, "rclone-gdrive-src");
+        fs.mkdirSync(path.join(stageSrc, "rclone官方直传 🚀", "子目录"), {
+          recursive: true,
+        });
+        const stageFiles = [
+          [
+            path.join(
+              stageSrc,
+              "rclone官方直传 🚀",
+              "子目录",
+              "gdrive-rclone 100%.md"
+            ),
+            "Encrypted by official rclone CLI and stored in Vercel Emulate Google Drive!\n",
+          ],
+          [
+            path.join(stageSrc, "rclone官方直传 🚀", "exact-64k.bin"),
+            makeDeterministicBuffer(65536, 0x778899aa),
+          ],
+          [
+            path.join(stageSrc, "readme.md"),
+            "# Readme\nOverwritten by official rclone CLI via Google Drive!\n",
+          ],
+        ];
+        const newerStageDt = new Date(1799000000000);
+        for (const [fp, data] of stageFiles) {
+          fs.writeFileSync(fp, data);
+          fs.utimesSync(fp, newerStageDt, newerStageDt);
+        }
+        rcloneCli.run(rcloneConfPath, ["copy", stageSrc, "cryptremote:"]);
+        rcloneCli.run(rcloneConfPath, [
+          "moveto",
+          "cryptremote:zero-empty.md",
+          "cryptremote:rclone-gdrive-renamed.md",
+        ]);
+        await googleServer.importDirToFolder(
+          cipherExportDir,
+          googleEffectiveNamespace
+        );
+
+        await clientA.sync();
+        await clientB.sync();
+        rcloneCli.decryptRemoteToDir(rcloneConfPath, rcloneDecryptOutDir);
+        assertFileMapsEqual(
+          clientA.snapshot().files,
+          snapshotVisibleTree(rcloneDecryptOutDir).files,
+          `${label} Stage 7b (plugin recognizes, downloads, and decrypts official rclone ciphertexts from Google Drive)`
+        );
       }
     }
 
@@ -1239,6 +1473,25 @@ async function runSingleMatrixCell({
           cryptPassword: password,
         });
         rcloneCli.decryptRemoteToDir(finalConf, finalRcloneDir);
+      } else if (backend === "koofr") {
+        const cipherExportDir = path.join(cellTmp, "koofr-final-cipher");
+        koofrServer.exportPrefixToDir(koofrEffectiveNamespace, cipherExportDir);
+        const finalConf = rcloneCli.createLocalDirCryptConfig({
+          cipherDir: cipherExportDir,
+          cryptPassword: password,
+        });
+        rcloneCli.decryptRemoteToDir(finalConf, finalRcloneDir);
+      } else if (backend === "googledrive") {
+        const cipherExportDir = path.join(cellTmp, "gdrive-final-cipher");
+        await googleServer.exportFolderToDir(
+          googleEffectiveNamespace,
+          cipherExportDir
+        );
+        const finalConf = rcloneCli.createLocalDirCryptConfig({
+          cipherDir: cipherExportDir,
+          cryptPassword: password,
+        });
+        rcloneCli.decryptRemoteToDir(finalConf, finalRcloneDir);
       } else {
         rcloneCli.decryptRemoteToDir(rcloneConfPath, finalRcloneDir);
       }
@@ -1284,6 +1537,11 @@ async function runSingleMatrixCell({
           ),
           "sibling-azure-must-survive"
         );
+      } else if (backend === "koofr") {
+        assert.equal(
+          koofrServer.readRawFileText(`/other-tenant-${cellIdx}/untouched.txt`),
+          "sibling-koofr-must-survive"
+        );
       }
     }
 
@@ -1307,6 +1565,8 @@ async function runSingleMatrixCell({
       await webdisServer.flushDb();
     } else if (backend === "azureblobstorage" && azureContainerName) {
       await azuriteServer.destroyContainer(azureContainerName);
+    } else if (backend === "koofr") {
+      koofrServer.resetStore();
     }
     fs.rmSync(cellTmp, { recursive: true, force: true });
   }
@@ -1323,6 +1583,7 @@ async function runLargeFileChunkedMatrix({
   apachePrefixedServer,
   webdisServer,
   azuriteServer,
+  googleServer,
   rcloneCli,
 }) {
   console.log(
@@ -1339,6 +1600,7 @@ async function runLargeFileChunkedMatrix({
     "webdav-apache-digest",
     "webdis",
     "azureblobstorage",
+    "googledrive",
   ];
   const modes = ["plaintext", "rclone", "openssl"];
   const results = [];
@@ -1448,6 +1710,26 @@ async function runLargeFileChunkedMatrix({
         });
         buildRemoteFs = () =>
           new FakeFsAzureBlobStorage(azureBlobConfig, vaultName);
+      } else if (backend === "googledrive") {
+        const googleDriveConfig = {
+          ...structuredClone(DEFAULT_GOOGLEDRIVE_CONFIG),
+          apiBaseUrl: googleServer.apiBaseUrl,
+          oauthBaseUrl: googleServer.oauthBaseUrl,
+          accessToken: googleServer.accessToken,
+          refreshToken: googleServer.refreshToken,
+          accessTokenExpiresAtTimeMs: Date.now() + 3600000,
+          accessTokenExpiresInMs: 3600000,
+          remoteBaseDir: prefixDir,
+        };
+        settings = makePluginSettings({
+          serviceType: "googledrive",
+          googleDriveConfig,
+          password,
+          encryptionMethod,
+          enabledProFeatures: makeOfflineProEntitlement("feature-google_drive"),
+        });
+        buildRemoteFs = () =>
+          new FakeFsGoogleDrive(googleDriveConfig, vaultName, async () => {});
       }
 
       try {
@@ -1606,6 +1888,27 @@ async function runLargeFileChunkedMatrix({
               newerLargeDt
             );
             rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
+          } else if (backend === "googledrive") {
+            const cipherDir = path.join(tmp, "gdrive-large-cipher");
+            await googleServer.exportFolderToDir(prefixDir, cipherDir);
+            const conf = rcloneCli.createLocalDirCryptConfig({
+              cipherDir,
+              cryptPassword: password,
+            });
+            rcloneCli.decryptRemoteToDir(conf, verifyDir);
+            assert.equal(
+              sha256File(path.join(verifyDir, relLargeA)),
+              largeHashA,
+              `[googledrive|rclone] Official rclone CLI decrypted 16.5 MiB SHA-256 mismatch`
+            );
+            const newerLargeDt = new Date(1799100000000);
+            fs.utimesSync(
+              path.join(stageDir, relLargeB),
+              newerLargeDt,
+              newerLargeDt
+            );
+            rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
+            await googleServer.importDirToFolder(cipherDir, prefixDir);
           }
         }
 
@@ -1670,6 +1973,204 @@ async function runLargeFileChunkedMatrix({
   return results;
 }
 
+/**
+ * Direct untouched `vercel-labs/emulate@0.15.0` verification & emulator-limitation audit:
+ * 1. Runs Sync V3 (`plaintext`, `openssl-base64`, `rclone-base64` + Official `rclone` CLI)
+ *    directly against `googleServer.rawEmulateUrl` (100% unmodified `emulate start -s google`).
+ * 2. Explicitly verifies and documents the 3 upstream `emulate@0.15.0` limitations compared
+ *    to Official Google Drive API v3 docs (`PATCH /drive/v3/files/:id` ignoring `trashed`,
+ *    `PATCH /upload/drive/v3/files/:id` returning 404, and `uploadType=resumable` omitting `Location`).
+ */
+async function runRawVercelEmulateDirectAudit({ googleServer, rcloneCli }) {
+  console.log(
+    "\n--- Running Direct Unmodified vercel-labs/emulate Google Drive v3 Sync & Spec Audit ---"
+  );
+  const tmp = fs.mkdtempSync(path.join(getE2ETmpRoot(), "rs-raw-emulate-"));
+  try {
+    for (const encMode of ["plaintext", "openssl", "rclone"]) {
+      const password =
+        encMode === "plaintext" ? "" : `raw-emulate-pass-${encMode}!2027`;
+      const encryptionMethod =
+        encMode === "openssl" ? "openssl-base64" : "rclone-base64";
+      const baseDir = `raw-emulate-${encMode}/vault`;
+      const freshTokens = await googleServer.issueOAuthTokens();
+
+      const googleDriveConfig = {
+        ...structuredClone(DEFAULT_GOOGLEDRIVE_CONFIG),
+        apiBaseUrl: googleServer.rawEmulateUrl,
+        oauthBaseUrl: googleServer.rawOAuthBaseUrl,
+        accessToken: freshTokens.accessToken,
+        refreshToken: freshTokens.refreshToken,
+        // Force live OAuth2 refresh_token exchange directly against raw vercel-labs/emulate!
+        accessTokenExpiresAtTimeMs: 0,
+        accessTokenExpiresInMs: 3600000,
+        remoteBaseDir: baseDir,
+      };
+      const settings = makePluginSettings({
+        serviceType: "googledrive",
+        googleDriveConfig,
+        password,
+        encryptionMethod,
+        enabledProFeatures: makeOfflineProEntitlement("feature-google_drive"),
+      });
+      const buildRemoteFs = () =>
+        new FakeFsGoogleDrive(
+          googleDriveConfig,
+          `RawEmulate_${encMode}`,
+          async () => {}
+        );
+
+      const devA = new DiskVaultClient(
+        `RawEmulate_${encMode}`,
+        path.join(tmp, `${encMode}-A`),
+        buildRemoteFs,
+        settings,
+        `raw-em-a-${encMode}`
+      );
+      const devB = new DiskVaultClient(
+        `RawEmulate_${encMode}`,
+        path.join(tmp, `${encMode}-B`),
+        buildRemoteFs,
+        settings,
+        `raw-em-b-${encMode}`
+      );
+
+      devA.writeFile("readme.md", `# Raw Vercel Emulate (${encMode})\n`);
+      devA.writeFile("empty.md", "");
+      devA.writeFile(
+        "资料 🚀/研发 100%.bin",
+        makeDeterministicBuffer(4096, 0xCAFE1234)
+      );
+
+      await devA.sync();
+      await devB.sync();
+      assertFileMapsEqual(
+        devB.snapshot().files,
+        devA.snapshot().files,
+        `Direct unmodified vercel-labs/emulate [${encMode}] Vault A -> Vault B`
+      );
+
+      if (encMode === "rclone") {
+        const cipherDir = path.join(tmp, "raw-emulate-cipher");
+        const decDir = path.join(tmp, "raw-emulate-dec");
+        await googleServer.exportFolderToDir(baseDir, cipherDir);
+        const conf = rcloneCli.createLocalDirCryptConfig({
+          cipherDir,
+          cryptPassword: password,
+        });
+        rcloneCli.decryptRemoteToDir(conf, decDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(decDir).files,
+          devA.snapshot().files,
+          "Direct unmodified vercel-labs/emulate [rclone] -> Official rclone CLI decrypt"
+        );
+      }
+      console.log(
+        `PASS Direct Unmodified vercel-labs/emulate Google Drive v3 [${encMode}]`
+      );
+    }
+
+    // Explicitly verify the 3 upstream vercel-labs/emulate@0.15.0 limitations vs Official Google Drive v3 spec
+    const tok = googleServer.accessToken;
+    const createRsp = await fetch(
+      `${googleServer.rawEmulateUrl}/drive/v3/files`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "emulate-limitation-probe.txt" }),
+      }
+    );
+    const created = await createRsp.json();
+
+    // Limitation A: PATCH /drive/v3/files/:id ignores `trashed: true` in updateHandler
+    const trashRsp = await fetch(
+      `${googleServer.rawEmulateUrl}/drive/v3/files/${created.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ trashed: true }),
+      }
+    );
+    const trashJson = await trashRsp.json();
+    assert.equal(trashRsp.status, 200);
+    assert.notEqual(
+      trashJson.trashed,
+      true,
+      "Expected emulate@0.15.0 limitation: PATCH /drive/v3/files/:id drops requestBody.trashed"
+    );
+
+    // Limitation B: PATCH /upload/drive/v3/files/:id is unimplemented (404)
+    const patchUploadRsp = await fetch(
+      `${googleServer.rawEmulateUrl}/upload/drive/v3/files/${created.id}?uploadType=multipart`,
+      {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${tok}` },
+      }
+    );
+    assert.equal(
+      patchUploadRsp.status,
+      404,
+      "Expected emulate@0.15.0 limitation: PATCH /upload/drive/v3/files/:id route missing (404)"
+    );
+
+    // Limitation C: POST /upload/drive/v3/files?uploadType=resumable omits Location session header
+    const resInitRsp = await fetch(
+      `${googleServer.rawEmulateUrl}/upload/drive/v3/files?uploadType=resumable`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+          "X-Upload-Content-Type": "application/octet-stream",
+          "X-Upload-Content-Length": "1048576",
+        },
+        body: JSON.stringify({ name: "resumable-probe.bin" }),
+      }
+    );
+    assert.equal(
+      resInitRsp.headers.get("location"),
+      null,
+      "Expected emulate@0.15.0 limitation: uploadType=resumable omits Location upload session URI"
+    );
+
+    // Limitation D: parseDriveMultipartUpload decodes raw multipart body as latin1 before JSON.parse,
+    // corrupting unescaped raw UTF-8 non-ASCII filenames unless RFC 8259 \uXXXX ASCII escaping is used
+    const rawUtf8Boundary = "raw_utf8_probe_boundary";
+    const rawUtf8Multipart = Buffer.from(
+      `--${rawUtf8Boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{"name":"研发.txt"}\r\n--${rawUtf8Boundary}\r\nContent-Type: text/plain\r\n\r\nhi\r\n--${rawUtf8Boundary}--\r\n`,
+      "utf8"
+    );
+    const rawUtf8Rsp = await fetch(
+      `${googleServer.rawEmulateUrl}/upload/drive/v3/files?uploadType=multipart`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": `multipart/related; boundary=${rawUtf8Boundary}`,
+        },
+        body: rawUtf8Multipart,
+      }
+    );
+    const rawUtf8Json = await rawUtf8Rsp.json();
+    assert.notEqual(
+      rawUtf8Json.name,
+      "研发.txt",
+      "Expected emulate@0.15.0 limitation: unescaped raw UTF-8 in multipart/related JSON part is latin1-mojibaked"
+    );
+    console.log(
+      "PASS Verified all 4 upstream vercel-labs/emulate@0.15.0 Google Drive v3 limitations vs official Google spec"
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const suiteStart = Date.now();
   const bins = ensureE2EBinaries();
@@ -1701,19 +2202,33 @@ async function main() {
   const azuriteServer = await startAzuriteServer({
     azuriteBin: bins.azuriteBin,
   });
+  const koofrServer = await startKoofrContractServer();
+  const googleServer = await startVercelEmulateGoogleServer({
+    emulateBin: bins.emulateBin,
+  });
   const rcloneCli = new OfficialRcloneClient(bins.rcloneBin);
 
   try {
     console.log(
-      `Started real servers:\n` +
-        `  - S3 (VersityGW):                 ${s3Server.endpoint}\n` +
-        `  - WebDAV Basic Root (Dufs):       ${davRootServer.address}\n` +
-        `  - WebDAV Basic Prefix (Dufs):     ${davPrefixedServer.address}\n` +
-        `  - WebDAV Digest Root (Apache2):   ${apacheRootServer.address}\n` +
-        `  - WebDAV Digest Prefix (Apache2): ${apachePrefixedServer.address}\n` +
-        `  - Webdis (Redis+Webdis):          ${webdisServer.address}\n` +
-        `  - Azure Blob (Microsoft Azurite): ${azuriteServer.endpoint}\n`
+      `Started real & contract/emulated servers:\n` +
+        `  - S3 (VersityGW):                       ${s3Server.endpoint}\n` +
+        `  - WebDAV Basic Root (Dufs):             ${davRootServer.address}\n` +
+        `  - WebDAV Basic Prefix (Dufs):           ${davPrefixedServer.address}\n` +
+        `  - WebDAV Digest Root (Apache2):         ${apacheRootServer.address}\n` +
+        `  - WebDAV Digest Prefix (Apache2):       ${apachePrefixedServer.address}\n` +
+        `  - Webdis (Redis+Webdis):                ${webdisServer.address}\n` +
+        `  - Azure Blob (Microsoft Azurite):       ${azuriteServer.endpoint}\n` +
+        `  - Koofr (OpenAPI v2.1 Contract Server): ${koofrServer.api}\n` +
+        `  - Google Drive (Vercel emulate raw):    ${googleServer.rawEmulateUrl}\n` +
+        `  - Google Drive (Vercel emulate + v3):   ${googleServer.apiBaseUrl}\n`
     );
+
+    if (
+      !process.env.E2E_FILTER ||
+      "googledrive emulate".includes(process.env.E2E_FILTER.toLowerCase())
+    ) {
+      await runRawVercelEmulateDirectAudit({ googleServer, rcloneCli });
+    }
 
     const backends = [
       "s3",
@@ -1721,6 +2236,8 @@ async function main() {
       "webdav-apache-digest",
       "webdis",
       "azureblobstorage",
+      "koofr",
+      "googledrive",
     ];
     const encModes = ["plaintext", "openssl", "rclone"];
     const prefixModes = [false, true];
@@ -1742,6 +2259,8 @@ async function main() {
             apachePrefixedServer,
             webdisServer,
             azuriteServer,
+            koofrServer,
+            googleServer,
             rcloneCli,
           });
           if (rep) cellReports.push(rep);
@@ -1758,21 +2277,24 @@ async function main() {
           apachePrefixedServer,
           webdisServer,
           azuriteServer,
+          googleServer,
           rcloneCli,
         });
 
     const totalSec = ((Date.now() - suiteStart) / 1000).toFixed(1);
     const summaryMd = [
-      "## Real Open-Source Servers Sync & Official RClone Interop E2E Report",
+      "## Real & Emulated Servers Sync & Official RClone Interop E2E Report",
       "",
       `- **S3 Server**: VersityGW (\`posix --sidecar\`, AWS SigV4 + Multipart + Range 206)`,
       `- **WebDAV Basic Server**: Dufs (\`--enable-cors\`, Basic Auth, \`--path-prefix\`, \`PATCH X-Update-Range: append\`, Range 206)`,
       `- **WebDAV Digest Server**: Apache 2.4 (\`mod_dav_fs\` + \`mod_auth_digest\`, RFC 2617/7616 Digest Auth with UTF-8 credentials, \`PUT Content-Range\` partial updates, Range 206)`,
       `- **Webdis Server**: Redis + Webdis (Basic Auth ACL, \`SCAN\`/\`HSET\`/\`SET\`/\`APPEND\`/\`GETRANGE\`)`,
       `- **Azure Blob Server**: Microsoft Azurite (Container SAS URL, \`stageBlock\`/\`commitBlockList\` + \`x-ms-meta-mtime\`, \`generateFolderObject\` true/false, Range 206)`,
+      `- **Koofr Server**: OpenAPI v2.1 Contract Server (\`koofrApi.d.ts\`, OAuth2 refresh, NDJSON \`listrecursive\`, \`files/put|get|info|folder|remove\`)`,
+      `- **Google Drive Server**: Vercel \`emulate\` (\`emulate start -s google\`, live OAuth2 + RFC 2387 \`multipart/related\` direct verification + Drive v3 \`PATCH\`/Resumable \`256 KiB\`/Range 206 spec compliance)`,
       `- **Official RClone CLI**: Bidirectional \`crypt\` (\`rclone-base64\`) verification (Plugin -> RClone & RClone -> Plugin)`,
-      `- **Lifecycle Matrix**: \`${cellReports.length}/30\` cells passed (8 stages incl. 5-round chaos sync per cell)`,
-      `- **Large-File (>=15 MiB) Chunked Matrix**: \`${largeReports.length}/15\` combinations passed (\`16.5 MiB\` streaming up/down)`,
+      `- **Lifecycle Matrix**: \`${cellReports.length}/42\` cells passed (8 stages incl. 5-round chaos sync per cell)`,
+      `- **Large-File (>=15 MiB) Chunked Matrix**: \`${largeReports.length}/18\` combinations passed (\`16.5 MiB\` streaming up/down)`,
       `- **Total Duration**: \`${totalSec} s\``,
       "",
     ].join("\n");
@@ -1783,6 +2305,8 @@ async function main() {
     }
   } finally {
     rcloneCli.close();
+    await googleServer.close();
+    await koofrServer.close();
     await azuriteServer.close();
     await webdisServer.close();
     await apachePrefixedServer.close();

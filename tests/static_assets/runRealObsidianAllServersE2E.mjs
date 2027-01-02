@@ -11,6 +11,8 @@ import {
   startApacheDigestWebdavServer,
   startAzuriteServer,
   startDufsServer,
+  startKoofrContractServer,
+  startVercelEmulateGoogleServer,
   startVersityGwServer,
   startWebdisServer,
   waitNextWallClockSecond,
@@ -225,6 +227,10 @@ async function main() {
   const azureObsContainer = "obs-real-azbkt";
   const azureObsSasUrl =
     await azuriteServer.ensureContainerSasUrl(azureObsContainer);
+  const koofrServer = await startKoofrContractServer();
+  const googleServer = await startVercelEmulateGoogleServer({
+    emulateBin: bins.emulateBin,
+  });
   const rcloneCli = new OfficialRcloneClient(bins.rcloneBin);
 
   const tmpBase = fs.mkdtempSync(
@@ -292,6 +298,28 @@ async function main() {
           partsConcurrency: 2,
           kind: "azureblobstorage",
         },
+        koofr: {
+          api: koofrServer.api,
+          accessToken: koofrServer.accessToken,
+          refreshToken: koofrServer.refreshToken,
+          accessTokenExpiresInMs: 3600000,
+          accessTokenExpiresAtTimeMs: Date.now() + 3600000,
+          remoteBaseDir: "obs-koofr-pfx/vault",
+          scope: "public",
+          mountID: "",
+          kind: "koofr",
+        },
+        googledrive: {
+          apiBaseUrl: googleServer.apiBaseUrl,
+          oauthBaseUrl: googleServer.oauthBaseUrl,
+          accessToken: googleServer.accessToken,
+          refreshToken: googleServer.refreshToken,
+          accessTokenExpiresInMs: 3600000,
+          accessTokenExpiresAtTimeMs: Date.now() + 3600000,
+          remoteBaseDir: "obs-gdrive-pfx/vault",
+          scope: "https://www.googleapis.com/auth/drive.file",
+          kind: "googledrive",
+        },
         pro: {
           refreshToken: "obs-e2e-pro-refresh",
           accessToken: "obs-e2e-pro-access",
@@ -300,6 +328,16 @@ async function main() {
           enabledProFeatures: [
             {
               featureName: "feature-azure_blob_storage",
+              enableAtTimeMs: Date.now() - 60000,
+              expireAtTimeMs: Date.now() + 30 * 86400000,
+            },
+            {
+              featureName: "feature-koofr",
+              enableAtTimeMs: Date.now() - 60000,
+              expireAtTimeMs: Date.now() + 30 * 86400000,
+            },
+            {
+              featureName: "feature-google_drive",
               enableAtTimeMs: Date.now() - 60000,
               expireAtTimeMs: Date.now() + 30 * 86400000,
             },
@@ -452,12 +490,15 @@ async function main() {
       "webdav-apache-digest",
       "webdis",
       "azureblobstorage",
+      "koofr",
+      "googledrive",
     ];
     const reportRows = [];
 
     for (const backend of backends) {
       const effectiveServiceType =
         backend === "webdav-apache-digest" ? "webdav" : backend;
+      const supportsLargeStreaming = backend !== "koofr";
       // 1) Plaintext + OpenSSL quick smoke inside real Obsidian
       for (const mode of ["plaintext", "openssl"]) {
         const prefixSub = `${backend}-${mode}-pfx/vault`;
@@ -501,6 +542,10 @@ async function main() {
               plugin.settings.webdis.remoteBaseDir = ${JSON.stringify(prefixSub)};
             } else if (${JSON.stringify(backend)} === "azureblobstorage") {
               plugin.settings.azureblobstorage.remotePrefix = ${JSON.stringify(`${prefixSub}/`)};
+            } else if (${JSON.stringify(backend)} === "koofr") {
+              plugin.settings.koofr.remoteBaseDir = ${JSON.stringify(prefixSub)};
+            } else if (${JSON.stringify(backend)} === "googledrive") {
+              plugin.settings.googledrive.remoteBaseDir = ${JSON.stringify(prefixSub)};
             }
             plugin.vaultRandomID = ${JSON.stringify(`obs-vid-${backend}-${mode}-up`)};
             await plugin.syncRun("manual");
@@ -541,13 +586,24 @@ async function main() {
         console.log(`PASS Real Obsidian [${backend.toUpperCase()} | ${mode}]`);
       }
 
-      // 2) Full rclone-base64 + 16.5 MiB Streaming + Official RClone CLI Interop inside Real Obsidian!
+      // 2) Full rclone-base64 + (16.5 MiB Streaming or 256 KiB multi-block for Koofr) + Official RClone CLI Interop inside Real Obsidian!
       const t0 = Date.now();
       const rclonePass = `obs-rclone-pass-${backend}!2027`;
       const rclonePfx = `${backend}-rclone-pfx/vault`;
+      const koofrUpBuf = makeDeterministicBuffer(256 * 1024, 0x24681357);
+      const koofrUpHash = sha256Buffer(koofrUpBuf);
+      const koofrRcloneBuf = makeDeterministicBuffer(256 * 1024, 0x86429753);
+      const koofrRcloneHash = sha256Buffer(koofrRcloneBuf);
+      const upRelBinPath = supportsLargeStreaming
+        ? "large/obs-up-16.5mb.bin"
+        : "large/obs-up-256kb.bin";
+      const rcloneRelBinName = supportsLargeStreaming
+        ? "rclone-16.5mb.bin"
+        : "rclone-256kb.bin";
+
       resetLocalVaultContents(vaultDir, {
         "研发 🚀/笔记 100%.md": `Initial Obsidian rclone note on ${backend}\n`,
-        "large/obs-up-16.5mb.bin": largeUpBuf,
+        [upRelBinPath]: supportsLargeStreaming ? largeUpBuf : koofrUpBuf,
       });
       await waitForObsidianFileCount(cdp, 2);
 
@@ -587,6 +643,10 @@ async function main() {
             plugin.settings.webdis.remoteBaseDir = ${JSON.stringify(rclonePfx)};
           } else if (${JSON.stringify(backend)} === "azureblobstorage") {
             plugin.settings.azureblobstorage.remotePrefix = ${JSON.stringify(`${rclonePfx}/`)};
+          } else if (${JSON.stringify(backend)} === "koofr") {
+            plugin.settings.koofr.remoteBaseDir = ${JSON.stringify(rclonePfx)};
+          } else if (${JSON.stringify(backend)} === "googledrive") {
+            plugin.settings.googledrive.remoteBaseDir = ${JSON.stringify(rclonePfx)};
           }
           plugin.vaultRandomID = ${JSON.stringify(`obs-vid-${backend}-rclone-1`)};
           await plugin.syncRun("manual");
@@ -598,10 +658,12 @@ async function main() {
         0,
         `Real Obsidian [${backend}|rclone] push failed: ${upStats.errors.join(" | ")}`
       );
-      assert.equal(upStats.largeReadBinaryCalls, 0);
-      assert.equal(upStats.getResourcePathCalls, 1);
+      if (supportsLargeStreaming) {
+        assert.equal(upStats.largeReadBinaryCalls, 0);
+        assert.equal(upStats.getResourcePathCalls, 1);
+      }
 
-      // Verify with official rclone CLI AND mutate server using official rclone CLI (including 16.5 MiB upload!)
+      // Verify with official rclone CLI AND mutate server using official rclone CLI
       await waitNextWallClockSecond();
       const verifyDir = path.join(tmpBase, `verify-${backend}`);
       const stageDir = path.join(tmpBase, `stage-${backend}`);
@@ -609,8 +671,8 @@ async function main() {
         recursive: true,
       });
       fs.writeFileSync(
-        path.join(stageDir, "rclone官方目录 🚀", "rclone-16.5mb.bin"),
-        largeRcloneBuf
+        path.join(stageDir, "rclone官方目录 🚀", rcloneRelBinName),
+        supportsLargeStreaming ? largeRcloneBuf : koofrRcloneBuf
       );
       fs.mkdirSync(path.join(stageDir, "研发 🚀"), { recursive: true });
       fs.writeFileSync(
@@ -710,9 +772,53 @@ async function main() {
           fs.utimesSync(sf, newerDt, newerDt);
         }
         rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
+      } else if (backend === "koofr") {
+        const cipherDir = path.join(tmpBase, "koofr-obs-cipher");
+        koofrServer.exportPrefixToDir(rclonePfx, cipherDir);
+        const conf = rcloneCli.createLocalDirCryptConfig({
+          cipherDir,
+          cryptPassword: rclonePass,
+        });
+        rcloneCli.decryptRemoteToDir(conf, verifyDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(verifyDir).files,
+          snapshotVisibleTree(vaultDir).files,
+          `Real Obsidian [koofr|rclone] -> official rclone decrypt`
+        );
+        const newerDt = new Date(1799500000000);
+        for (const sf of [
+          path.join(stageDir, "rclone官方目录 🚀", rcloneRelBinName),
+          path.join(stageDir, "研发 🚀", "笔记 100%.md"),
+        ]) {
+          fs.utimesSync(sf, newerDt, newerDt);
+        }
+        rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
+        koofrServer.importDirToPrefix(cipherDir, rclonePfx);
+      } else if (backend === "googledrive") {
+        const cipherDir = path.join(tmpBase, "gdrive-obs-cipher");
+        await googleServer.exportFolderToDir(rclonePfx, cipherDir);
+        const conf = rcloneCli.createLocalDirCryptConfig({
+          cipherDir,
+          cryptPassword: rclonePass,
+        });
+        rcloneCli.decryptRemoteToDir(conf, verifyDir);
+        assertFileMapsEqual(
+          snapshotVisibleTree(verifyDir).files,
+          snapshotVisibleTree(vaultDir).files,
+          `Real Obsidian [googledrive|rclone] -> official rclone decrypt`
+        );
+        const newerDt = new Date(1799500000000);
+        for (const sf of [
+          path.join(stageDir, "rclone官方目录 🚀", rcloneRelBinName),
+          path.join(stageDir, "研发 🚀", "笔记 100%.md"),
+        ]) {
+          fs.utimesSync(sf, newerDt, newerDt);
+        }
+        rcloneCli.run(conf, ["copy", stageDir, "cryptremote:"]);
+        await googleServer.importDirToFolder(cipherDir, rclonePfx);
       }
 
-      // Real Obsidian syncs incremental changes + stream-downloads 16.5 MiB official-rclone file!
+      // Real Obsidian syncs incremental changes + downloads official-rclone file!
       const downStats = await cdp.evaluate(`
         (async () => {
           const plugin = window.app.plugins.plugins["remotely-save"];
@@ -730,36 +836,41 @@ async function main() {
           " | "
         )}`
       );
-      assert.equal(downStats.largeReadBinaryCalls, 0);
-      assert.equal(
-        downStats.appendBinaryCalls,
-        3,
-        `Real Obsidian [${backend}|rclone] expected 3 appendBinary calls for 16.5 MiB stream pull`
-      );
+      if (supportsLargeStreaming) {
+        assert.equal(downStats.largeReadBinaryCalls, 0);
+        assert.equal(
+          downStats.appendBinaryCalls,
+          3,
+          `Real Obsidian [${backend}|rclone] expected 3 appendBinary calls for 16.5 MiB stream pull`
+        );
+      }
       assert.equal(
         fs.readFileSync(path.join(vaultDir, "研发 🚀/笔记 100%.md"), "utf8"),
         `Updated by official rclone CLI on ${backend}!\n`
       );
       assert.equal(
-        sha256File(path.join(vaultDir, "large/obs-up-16.5mb.bin")),
-        largeUpHash
+        sha256File(path.join(vaultDir, upRelBinPath)),
+        supportsLargeStreaming ? largeUpHash : koofrUpHash
       );
       assert.equal(
-        sha256File(path.join(vaultDir, "rclone官方目录 🚀/rclone-16.5mb.bin")),
-        largeRcloneHash
+        sha256File(path.join(vaultDir, "rclone官方目录 🚀", rcloneRelBinName)),
+        supportsLargeStreaming ? largeRcloneHash : koofrRcloneHash
       );
 
       const ms = Date.now() - t0;
+      const streamCol = supportsLargeStreaming
+        ? "`0` `readBinary` / `3` `appendBinary`"
+        : "`256 KiB` whole-file (`N/A` streaming)";
       console.log(
-        `PASS Real Obsidian [${backend.toUpperCase()} | rclone-base64 + 16.5 MiB + Official RClone CLI] (${ms} ms)`
+        `PASS Real Obsidian [${backend.toUpperCase()} | rclone-base64 + Official RClone CLI] (${ms} ms)`
       );
       reportRows.push(
-        `| \`${backend.toUpperCase()}\` | \`Plaintext\`, \`openssl-base64\`, \`rclone-base64\` | \`${rclonePfx}\` | \`0\` \`readBinary\` / \`3\` \`appendBinary\` | \`PASS\` | \`${ms} ms\` |`
+        `| \`${backend.toUpperCase()}\` | \`Plaintext\`, \`openssl-base64\`, \`rclone-base64\` | \`${rclonePfx}\` | ${streamCol} | \`PASS\` | \`${ms} ms\` |`
       );
     }
 
     const summaryMd = [
-      "## Real Obsidian Desktop + Real Open-Source Servers (VersityGW S3 / Dufs WebDAV / Apache Digest WebDAV / Webdis+Redis / Microsoft Azurite) E2E Report",
+      "## Real Obsidian Desktop + All 7 Servers (VersityGW S3 / Dufs WebDAV / Apache Digest WebDAV / Webdis+Redis / Microsoft Azurite / Koofr Contract / Vercel Emulate Google Drive) E2E Report",
       "",
       `- **Obsidian Runtime**: \`${runtimeInfo.userAgent}\``,
       `- **Plugin Version**: \`${runtimeInfo.pluginVersion}\``,
@@ -794,6 +905,8 @@ async function main() {
       });
     }
     rcloneCli.close();
+    await googleServer.close();
+    await koofrServer.close();
     await azuriteServer.close();
     await webdisServer.close();
     await apacheDigestServer.close();

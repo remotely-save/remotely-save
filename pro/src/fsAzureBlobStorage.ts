@@ -78,11 +78,13 @@ const fromBlobPropsToEntity = (
   const key = getNormPath(name, remotePrefix);
 
   let mtimeCli = props.lastModified!.valueOf();
+  let hasAccurateMtime = false;
   const mtimeStr = props.metadata?.mtime;
   if (mtimeStr !== undefined && mtimeStr !== "") {
     const parsedMtime = new Date(mtimeStr).valueOf();
     if (!Number.isNaN(parsedMtime)) {
       mtimeCli = parsedMtime;
+      hasAccurateMtime = true;
     }
   }
 
@@ -95,7 +97,7 @@ const fromBlobPropsToEntity = (
     key: key,
     keyRaw: key,
     mtimeCli: mtimeCli,
-    mtimeSvr: props.lastModified!.valueOf(),
+    mtimeSvr: hasAccurateMtime ? mtimeCli : props.lastModified!.valueOf(),
     size: props.contentLength ?? 0,
     sizeRaw: props.contentLength ?? 0,
     hash: hash,

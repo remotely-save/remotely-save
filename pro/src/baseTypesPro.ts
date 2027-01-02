@@ -69,6 +69,8 @@ export interface GoogleDriveConfig {
   accessTokenExpiresAtTimeMs: number;
   refreshToken: string;
   remoteBaseDir?: string;
+  apiBaseUrl?: string;
+  oauthBaseUrl?: string;
   credentialsShouldBeDeletedAtTimeMs?: number;
   scope: "https://www.googleapis.com/auth/drive.file";
   kind: "googledrive";

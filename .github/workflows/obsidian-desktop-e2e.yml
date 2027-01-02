@@ -3,19 +3,24 @@ name: Obsidian Desktop & Real Servers E2E
 on:
   push:
     branches: [master]
-  pull_request:
-    branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "assets/**"
+      - "LICENSE"
+      - "**/LICENSE*"
+      - ".github/ISSUE_TEMPLATE/**"
   workflow_dispatch:
 
-# Cancel superseded PR runs to conserve GitHub Actions Free Tier minutes
+# Cancel superseded runs (including on master) to avoid queue buildup
 concurrency:
   group: e2e-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: true
 
 jobs:
   obsidian-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     environment: env-for-buildci
 
     env:
@@ -24,6 +29,7 @@ jobs:
       RS_DUFS_VER: "0.49.0"
       RS_RCLONE_VER: "1.76.1"
       RS_AZURITE_VER: "3.38.0"
+      RS_EMULATE_VER: "0.15.0"
       NEXTCLOUD_IMAGE: "nextcloud:31-apache"
       NEXTCLOUD_URL: "http://127.0.0.1:8088"
       NEXTCLOUD_USER: "rse2e"
@@ -75,11 +81,11 @@ jobs:
           path: /tmp/obsidian-deb-cache
           key: ${{ runner.os }}-obsidian-deb-${{ env.OBSIDIAN_VERSION }}
 
-      - name: Cache Open-Source E2E Binaries (VersityGW, Dufs, Azurite, Official RClone)
+      - name: Cache Open-Source E2E Binaries (VersityGW, Dufs, Azurite, Vercel Emulate, Official RClone)
         uses: actions/cache@v6
         with:
           path: /tmp/rs-e2e-bins
-          key: ${{ runner.os }}-e2e-oss-bins-vgw${{ env.RS_VERSITYGW_VER }}-dufs${{ env.RS_DUFS_VER }}-rclone${{ env.RS_RCLONE_VER }}-azurite${{ env.RS_AZURITE_VER }}
+          key: ${{ runner.os }}-e2e-oss-bins-vgw${{ env.RS_VERSITYGW_VER }}-dufs${{ env.RS_DUFS_VER }}-rclone${{ env.RS_RCLONE_VER }}-azurite${{ env.RS_AZURITE_VER }}-emulate${{ env.RS_EMULATE_VER }}
 
       - name: Install Obsidian Desktop, Xvfb, Apache2 (WebDAV Digest), Redis & Webdis (without starting background daemons)
         run: |
@@ -99,10 +105,10 @@ jobs:
           npm install
           npm run build
 
-      - name: Run 30-Cell Real Servers (VersityGW S3 + Dufs WebDAV + Apache Digest WebDAV + Webdis/Redis + Azurite Azure Blob) & Official RClone CLI Matrix E2E
+      - name: Run 42-Cell Real & Emulated Servers (VersityGW S3 + Dufs WebDAV + Apache Digest WebDAV + Webdis/Redis + Azurite Azure Blob + Koofr Contract + Vercel Emulate Google Drive) & Official RClone CLI Matrix E2E
         run: npm run test:e2e:servers
 
-      - name: Run Real Obsidian Desktop E2E against VersityGW S3, Dufs WebDAV, Apache Digest WebDAV, Webdis, Azurite Azure Blob & Official RClone CLI
+      - name: Run Real Obsidian Desktop E2E against All 7 Backends (S3, Dufs WebDAV, Apache Digest WebDAV, Webdis, Azurite Azure Blob, Koofr, Vercel Emulate Google Drive) & Official RClone CLI
         run: npm run test:e2e:obsidian
 
       - name: Run 52 MiB Plaintext & RClone Streaming Sync inside Real Obsidian Desktop

@@ -173,20 +173,34 @@ const getNormPathFromBasedir = (x: string, type: string | undefined) => {
   }
 };
 
+const normalizeKoofrBaseDir = (raw: string): string =>
+  raw
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/\/+/g, "/");
+
+const getRelativeKoofrParentPath = (fileOrFolderPath: string): string => {
+  const trimmed = fileOrFolderPath.replace(/\/+$/, "");
+  const parent = getParentFolder(trimmed).replace(/^\/+|\/+$/g, "");
+  return parent === "" ? "" : `/${parent}`;
+};
+
 const getKoofrPath = (fileOrFolderPath: string, remoteBaseDir: string) => {
+  const normBase = normalizeKoofrBaseDir(remoteBaseDir);
+  const basePrefix = normBase === "" ? "" : `/${normBase}`;
   let key = fileOrFolderPath;
   if (fileOrFolderPath === "/" || fileOrFolderPath === "") {
     // special
-    key = `/${remoteBaseDir}`;
+    key = basePrefix === "" ? "/" : basePrefix;
   } else if (fileOrFolderPath.startsWith("/")) {
     console.warn(
       `why the path ${fileOrFolderPath} starts with '/'? but we just go on.`
     );
-    key = `/${remoteBaseDir}${fileOrFolderPath}`;
+    key = `${basePrefix}${fileOrFolderPath}`;
   } else {
-    key = `/${remoteBaseDir}/${fileOrFolderPath}`;
+    key = `${basePrefix}/${fileOrFolderPath}`;
   }
-  if (key.endsWith("/")) {
+  if (key.length > 1 && key.endsWith("/")) {
     key = key.slice(0, key.length - 1);
   }
   return key;
@@ -309,7 +323,9 @@ export class FakeFsKoofr extends FakeFs {
     super();
     this.kind = "koofr";
     this.koofrConfig = koofrConfig;
-    this.remoteBaseDir = this.koofrConfig.remoteBaseDir || vaultName || "";
+    this.remoteBaseDir = normalizeKoofrBaseDir(
+      this.koofrConfig.remoteBaseDir || vaultName || ""
+    );
     this.vaultFolderExists = false;
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
     this.placeID = this.koofrConfig.mountID;
@@ -336,47 +352,48 @@ export class FakeFsKoofr extends FakeFs {
       }
     }
 
-    if (this.vaultFolderExists) {
-      // pass
+    if (this.vaultFolderExists || this.remoteBaseDir === "") {
+      this.vaultFolderExists = true;
     } else {
-      const { data, error } = await this.client.GET(
-        "/api/v2.1/mounts/{mountId}/files/list",
-        {
-          params: {
-            query: {
-              path: "/",
-            },
-            path: {
-              mountId: this.placeID,
-            },
-          },
-        }
-      );
-      if (error !== undefined) {
-        throw Error(JSON.stringify(error));
-      }
-      const x = data?.files.filter((x) => x.name === this.remoteBaseDir);
-      if ((x?.length ?? 0) > 0) {
-        this.vaultFolderExists = true;
-      } else {
-        const { data, error } = await this.client.POST(
-          "/api/v2.1/mounts/{mountId}/files/folder",
+      const segments = this.remoteBaseDir.split("/").filter((s) => s !== "");
+      let currentParent = "/";
+      for (const seg of segments) {
+        const { data, error } = await this.client.GET(
+          "/api/v2.1/mounts/{mountId}/files/list",
           {
             params: {
-              query: { path: "/" },
-              path: { mountId: this.placeID },
-            },
-            body: {
-              name: this.remoteBaseDir,
+              query: {
+                path: currentParent,
+              },
+              path: {
+                mountId: this.placeID,
+              },
             },
           }
         );
-        if (data !== undefined) {
-          this.vaultFolderExists = true;
-        } else {
+        if (error !== undefined) {
           throw Error(JSON.stringify(error));
         }
+        const found = data?.files.filter((x) => x.name === seg);
+        if ((found?.length ?? 0) === 0) {
+          const { data: createdData, error: createErr } =
+            await this.client.POST("/api/v2.1/mounts/{mountId}/files/folder", {
+              params: {
+                query: { path: currentParent },
+                path: { mountId: this.placeID },
+              },
+              body: {
+                name: seg,
+              },
+            });
+          if (createErr !== undefined || createdData === undefined) {
+            throw Error(JSON.stringify(createErr));
+          }
+        }
+        currentParent =
+          currentParent === "/" ? `/${seg}` : `${currentParent}/${seg}`;
       }
+      this.vaultFolderExists = true;
     }
   }
 
@@ -386,7 +403,7 @@ export class FakeFsKoofr extends FakeFs {
       "/content/api/v2.1/mounts/{mountId}/files/listrecursive",
       {
         params: {
-          query: { path: this.remoteBaseDir },
+          query: { path: getKoofrPath("", this.remoteBaseDir) },
           path: { mountId: this.placeID },
         },
         parseAs: "text",
@@ -419,7 +436,7 @@ export class FakeFsKoofr extends FakeFs {
       "/api/v2.1/mounts/{mountId}/files/list",
       {
         params: {
-          query: { path: this.remoteBaseDir },
+          query: { path: getKoofrPath("", this.remoteBaseDir) },
           path: { mountId: this.placeID },
         },
       }
@@ -446,10 +463,7 @@ export class FakeFsKoofr extends FakeFs {
     if (error !== undefined) {
       throw Error(JSON.stringify(error));
     }
-    const entity = fromFileToEntity(
-      data,
-      getKoofrPath(getParentFolder(key), this.remoteBaseDir)
-    );
+    const entity = fromFileToEntity(data, getRelativeKoofrParentPath(key));
     // console.debug(entity);
     return entity;
   }
@@ -516,10 +530,7 @@ export class FakeFsKoofr extends FakeFs {
     if (error !== undefined) {
       throw Error(JSON.stringify(error));
     }
-    const entity = fromFileToEntity(
-      data,
-      getKoofrPath(getParentFolder(key), this.remoteBaseDir)
-    );
+    const entity = fromFileToEntity(data, getRelativeKoofrParentPath(key));
     // console.debug(entity);
     return entity;
   }

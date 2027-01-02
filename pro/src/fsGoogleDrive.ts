@@ -32,6 +32,42 @@ import {
 export { DEFAULT_GOOGLEDRIVE_CONFIG } from "./baseTypesPro";
 
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
+const DEFAULT_GOOGLE_API_BASE_URL = "https://www.googleapis.com";
+const DEFAULT_GOOGLE_OAUTH_BASE_URL = "https://oauth2.googleapis.com";
+const DRIVE_FILE_FIELDS =
+  "kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum";
+
+const normalizeBaseUrl = (url: string | undefined, fallback: string): string =>
+  (url && url.trim() !== "" ? url.trim() : fallback).replace(/\/+$/, "");
+
+const escapeDriveQueryLiteral = (value: string): string =>
+  value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+
+const asciiSafeJsonStringify = (value: unknown): string =>
+  JSON.stringify(value).replace(
+    /[\u0080-\uffff]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+
+const buildMultipartRelatedBody = async (
+  meta: GoogleDriveFileCreateMetadata,
+  content: ArrayBuffer,
+  contentType: string
+): Promise<{ body: ArrayBuffer; boundary: string }> => {
+  const boundary = `rs_gdrive_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+  // RFC 8259 \uXXXX escaping keeps the JSON metadata part pure 7-bit ASCII (100% identical JSON
+  // semantics on Google Drive API v3 while avoiding Latin-1 mojibake in MIME splitters like vercel-labs/emulate)
+  const metaPart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${asciiSafeJsonStringify(meta)}\r\n`;
+  const mediaHeader = `--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`;
+  const closeDelimiter = `\r\n--${boundary}--\r\n`;
+  const body = await new Blob([
+    metaPart,
+    mediaHeader,
+    content,
+    closeDelimiter,
+  ]).arrayBuffer();
+  return { body, boundary };
+};
 
 /**
  * A simplified version of the type
@@ -105,9 +141,13 @@ interface GoogleDriveFileCreateMetadata {
  * https://developers.google.com/identity/protocols/oauth2/web-server#httprest_7
  * @param refreshToken
  */
-export const sendRefreshTokenReq = async (refreshToken: string) => {
+export const sendRefreshTokenReq = async (
+  refreshToken: string,
+  oauthBaseUrl?: string
+) => {
   console.debug(`refreshing token`);
-  const x = await fetch("https://oauth2.googleapis.com/token", {
+  const base = normalizeBaseUrl(oauthBaseUrl, DEFAULT_GOOGLE_OAUTH_BASE_URL);
+  const x = await fetch(`${base}/token`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -163,16 +203,24 @@ const fromFileToGDEntity = (
     keyRaw = `${keyRaw}/`;
   }
 
+  const parsedSize = isFolder ? 0 : Number.parseInt(file.size ?? "0", 10);
+  const safeSize = Number.isNaN(parsedSize) ? 0 : parsedSize;
+  const parsedMtime = file.modifiedTime
+    ? Date.parse(file.modifiedTime)
+    : Date.now();
+  const safeMtime = Number.isNaN(parsedMtime) ? Date.now() : parsedMtime;
+
   return {
     key: keyRaw,
     keyRaw: keyRaw,
-    mtimeCli: Date.parse(file.modifiedTime!),
-    mtimeSvr: Date.parse(file.modifiedTime!),
-    size: isFolder ? 0 : Number.parseInt(file.size!),
-    sizeRaw: isFolder ? 0 : Number.parseInt(file.size!),
-    hash: isFolder ? undefined : file.md5Checksum!,
+    mtimeCli: safeMtime,
+    mtimeSvr: safeMtime,
+    size: safeSize,
+    sizeRaw: safeSize,
+    hash: isFolder ? undefined : file.md5Checksum,
     id: file.id!,
     parentID: parentID,
+    parentIDPath: parentFolderPath,
     isFolder: isFolder,
   } as GDEntity;
 };
@@ -181,6 +229,8 @@ export class FakeFsGoogleDrive extends FakeFs {
   kind: string;
   googleDriveConfig: GoogleDriveConfig;
   remoteBaseDir: string;
+  apiBaseUrl: string;
+  oauthBaseUrl: string;
   vaultFolderExists: boolean;
   saveUpdatedConfigFunc: SaveConfigFunc;
 
@@ -196,8 +246,22 @@ export class FakeFsGoogleDrive extends FakeFs {
     super();
     this.kind = "googledrive";
     this.googleDriveConfig = googleDriveConfig;
-    this.remoteBaseDir =
-      this.googleDriveConfig.remoteBaseDir || vaultName || "";
+    this.remoteBaseDir = (
+      this.googleDriveConfig.remoteBaseDir ||
+      vaultName ||
+      ""
+    )
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+      .replace(/\/+/g, "/");
+    this.apiBaseUrl = normalizeBaseUrl(
+      this.googleDriveConfig.apiBaseUrl,
+      DEFAULT_GOOGLE_API_BASE_URL
+    );
+    this.oauthBaseUrl = normalizeBaseUrl(
+      this.googleDriveConfig.oauthBaseUrl,
+      DEFAULT_GOOGLE_OAUTH_BASE_URL
+    );
     this.vaultFolderExists = false;
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
     this.keyToGDEntity = {};
@@ -208,53 +272,70 @@ export class FakeFsGoogleDrive extends FakeFs {
     // get accessToken
     await this._getAccessToken();
 
-    // check vault folder exists
-    if (this.vaultFolderExists) {
-      // pass
-    } else {
-      const q = encodeURIComponent(
-        `name='${this.remoteBaseDir}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
-      );
-      const url: string = `https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=1000&fields=kind,nextPageToken,files(kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum)`;
-      const k = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${await this._getAccessToken()}`,
-        },
-      });
-
-      const k1: { files: File[] } = await k.json();
-      // console.debug(k1);
-      if (k1.files.length > 0) {
-        // yeah we find it
-        this.baseDirID = k1.files[0].id!;
-        this.vaultFolderExists = true;
-      } else {
-        // wait, we need to create the folder!
-        console.debug(`we need to create the base dir ${this.remoteBaseDir}`);
-        const meta: GoogleDriveFileCreateMetadata = {
-          mimeType: FOLDER_MIME_TYPE,
-          name: this.remoteBaseDir,
-        };
-        const res = await fetch("https://www.googleapis.com/drive/v3/files", {
-          method: "POST",
+    // check vault folder exists (supports nested remoteBaseDir segments level-by-level)
+    if (!this.vaultFolderExists) {
+      const segments = this.remoteBaseDir.split("/").filter((s) => s !== "");
+      if (segments.length === 0) {
+        throw Error("Google Drive remoteBaseDir cannot be empty");
+      }
+      let currentParentID = "";
+      for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i];
+        const escapedSeg = escapeDriveQueryLiteral(seg);
+        const queryExpr =
+          i === 0
+            ? `name = '${escapedSeg}' and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`
+            : `'${escapeDriveQueryLiteral(currentParentID)}' in parents and name = '${escapedSeg}' and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`;
+        const q = encodeURIComponent(queryExpr);
+        const url = `${this.apiBaseUrl}/drive/v3/files?q=${q}&pageSize=1000&fields=kind,nextPageToken,files(${DRIVE_FILE_FIELDS})`;
+        const k = await fetch(url, {
+          method: "GET",
           headers: {
             Authorization: `Bearer ${await this._getAccessToken()}`,
-            "Content-Type": "application/json",
           },
-          body: JSON.stringify(meta),
         });
-        const res2: File = await res.json();
-        if (res.status === 200) {
-          console.debug(`succeed to create the base dir ${this.remoteBaseDir}`);
-          this.baseDirID = res2.id!;
-          this.vaultFolderExists = true;
-        } else {
+        if (k.status !== 200) {
           throw Error(
-            `cannot create base dir ${this.remoteBaseDir} in init func.`
+            `cannot query base dir segment ${seg} in init func (status=${k.status}).`
           );
         }
+        const k1: { files: File[] } = await k.json();
+        // Explicitly verify f.name === seg so emulators that do not filter by `name = ...` in `q` still match accurately
+        const matched = (k1.files ?? []).find(
+          (f) =>
+            f.name === seg &&
+            f.mimeType === FOLDER_MIME_TYPE &&
+            f.trashed !== true &&
+            (i === 0 || (f.parents ?? []).includes(currentParentID))
+        );
+        if (matched !== undefined && matched.id) {
+          currentParentID = matched.id;
+        } else {
+          console.debug(`we need to create the base dir segment ${seg}`);
+          const meta: GoogleDriveFileCreateMetadata = {
+            mimeType: FOLDER_MIME_TYPE,
+            name: seg,
+            ...(i > 0 ? { parents: [currentParentID] } : {}),
+          };
+          const res = await fetch(`${this.apiBaseUrl}/drive/v3/files`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${await this._getAccessToken()}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(meta),
+          });
+          if (res.status !== 200 && res.status !== 201) {
+            throw Error(
+              `cannot create base dir ${this.remoteBaseDir} in init func (status=${res.status}).`
+            );
+          }
+          const res2: File = await res.json();
+          currentParentID = res2.id!;
+        }
       }
+      this.baseDirID = currentParentID;
+      this.vaultFolderExists = true;
     }
   }
 
@@ -271,7 +352,10 @@ export class FakeFsGoogleDrive extends FakeFs {
       return this.googleDriveConfig.accessToken;
     }
     // refresh
-    const k = await sendRefreshTokenReq(this.googleDriveConfig.refreshToken);
+    const k = await sendRefreshTokenReq(
+      this.googleDriveConfig.refreshToken,
+      this.oauthBaseUrl
+    );
     this.googleDriveConfig.accessToken = k.access_token;
     this.googleDriveConfig.accessTokenExpiresInMs = k.expires_in * 1000;
     this.googleDriveConfig.accessTokenExpiresAtTimeMs =
@@ -286,6 +370,7 @@ export class FakeFsGoogleDrive extends FakeFs {
    */
   async walk(): Promise<Entity[]> {
     await this._init();
+    this.keyToGDEntity = {};
     const allFiles: GDEntity[] = [];
 
     // bfs
@@ -352,12 +437,12 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
     do {
       const q = encodeURIComponent(
-        `'${parentID}' in parents and trashed=false`
+        `'${escapeDriveQueryLiteral(parentID)}' in parents and trashed = false`
       );
       const pageToken =
         nextPageToken !== undefined ? `&pageToken=${nextPageToken}` : "";
 
-      const url: string = `https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=1000&fields=kind,nextPageToken,files(kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum)${pageToken}`;
+      const url: string = `${this.apiBaseUrl}/drive/v3/files?q=${q}&pageSize=1000&fields=kind,nextPageToken,files(${DRIVE_FILE_FIELDS})${pageToken}`;
 
       const k = await fetch(url, {
         method: "GET",
@@ -405,7 +490,7 @@ export class FakeFsGoogleDrive extends FakeFs {
       throw Error(`no fileID found for key=${key}`);
     }
 
-    const url: string = `https://www.googleapis.com/drive/v3/files/${fileID}?fields=kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum`;
+    const url = `${this.apiBaseUrl}/drive/v3/files/${encodeURIComponent(fileID)}?fields=${DRIVE_FILE_FIELDS}`;
 
     const k = await fetch(url, {
       method: "GET",
@@ -420,7 +505,7 @@ export class FakeFsGoogleDrive extends FakeFs {
     const entity = fromFileToGDEntity(
       k1,
       cachedEntity.parentID!,
-      cachedEntity.parentIDPath!
+      cachedEntity.parentIDPath
     );
     // insert back to cache?? to update it??
     this.keyToGDEntity[key] = entity;
@@ -432,14 +517,19 @@ export class FakeFsGoogleDrive extends FakeFs {
    */
   async mkdir(
     key: string,
-    mtime: number | undefined,
-    ctime: number | undefined
+    mtime?: number | undefined,
+    ctime?: number | undefined
   ): Promise<Entity> {
     if (!key.endsWith("/")) {
       throw Error(`you should not mkdir on key=${key}`);
     }
 
     await this._init();
+
+    const cachedFolder = this.keyToGDEntity[key];
+    if (cachedFolder !== undefined && cachedFolder.id) {
+      return cachedFolder;
+    }
 
     // xxx/ => ["xxx"]
     // xxx/yyy/zzz/ => ["xxx", "xxx/yyy", "xxx/yyy/zzz"]
@@ -473,7 +563,7 @@ export class FakeFsGoogleDrive extends FakeFs {
       name: folderItselfWithoutSlash,
       parents: [parentID],
     };
-    const res = await fetch("https://www.googleapis.com/drive/v3/files", {
+    const res = await fetch(`${this.apiBaseUrl}/drive/v3/files`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${await this._getAccessToken()}`,
@@ -533,35 +623,47 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
 
     const fileItself = key.split("/").pop()!;
+    const prevFileID = this.keyToGDEntity[key]?.id;
+    const isUpdate = prevFileID !== undefined && prevFileID !== "";
+    // Google Drive API v3 `files.update` forbids `parents` and `createdTime` in update metadata
+    const meta: GoogleDriveFileCreateMetadata = isUpdate
+      ? {
+          name: fileItself,
+          modifiedTime: unixTimeToStr(mtime, true),
+        }
+      : {
+          name: fileItself,
+          modifiedTime: unixTimeToStr(mtime, true),
+          createdTime: unixTimeToStr(ctime, true),
+          parents: [parentID],
+        };
+    const uploadEndpointBase = isUpdate
+      ? `${this.apiBaseUrl}/upload/drive/v3/files/${encodeURIComponent(prevFileID)}`
+      : `${this.apiBaseUrl}/upload/drive/v3/files`;
+    const uploadMethod = isUpdate ? "PATCH" : "POST";
 
     if (content.byteLength <= 5 * 1024 * 1024) {
-      const formData = new FormData();
-      const meta: GoogleDriveFileCreateMetadata = {
-        name: fileItself,
-        modifiedTime: unixTimeToStr(mtime, true),
-        createdTime: unixTimeToStr(ctime, true),
-        parents: [parentID],
-      };
-      formData.append(
-        "metadata",
-        new Blob([JSON.stringify(meta)], {
-          type: "application/json; charset=UTF-8",
-        })
+      const { body: multipartBody, boundary } = await buildMultipartRelatedBody(
+        meta,
+        content,
+        contentType
       );
-      formData.append("media", new Blob([content], { type: contentType }));
 
       const res = await fetch(
-        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum",
+        `${uploadEndpointBase}?uploadType=multipart&fields=${DRIVE_FILE_FIELDS}`,
         {
-          method: "POST",
+          method: uploadMethod,
           headers: {
             Authorization: `Bearer ${await this._getAccessToken()}`,
+            "Content-Type": `multipart/related; boundary=${boundary}`,
           },
-          body: formData,
+          body: multipartBody,
         }
       );
       if (res.status !== 200 && res.status !== 201) {
-        throw Error(`create file ${key} failed! meta=${JSON.stringify(meta)}`);
+        throw Error(
+          `${isUpdate ? "update" : "create"} file ${key} failed (${res.status})! meta=${JSON.stringify(meta)}`
+        );
       }
       const res2: File = await res.json();
       console.debug(
@@ -574,24 +676,17 @@ export class FakeFsGoogleDrive extends FakeFs {
       this.keyToGDEntity[key] = entity;
       return entity;
     } else {
-      const meta: GoogleDriveFileCreateMetadata = {
-        name: fileItself,
-        modifiedTime: unixTimeToStr(mtime, true),
-        createdTime: unixTimeToStr(ctime, true),
-        parents: [parentID],
-      };
       const bodyStr = JSON.stringify(meta);
       const headers: HeadersInit = {
         Authorization: `Bearer ${await this._getAccessToken()}`,
-        "Content-Type": "application/json",
-        "Content-Length": `${bodyStr.length}`,
+        "Content-Type": "application/json; charset=UTF-8",
         "X-Upload-Content-Type": contentType,
         "X-Upload-Content-Length": `${content.byteLength}`,
       };
       const res = await fetch(
-        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum",
+        `${uploadEndpointBase}?uploadType=resumable&fields=${DRIVE_FILE_FIELDS}`,
         {
-          method: "POST",
+          method: uploadMethod,
           headers: headers,
           body: bodyStr,
         }
@@ -686,7 +781,7 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
 
     const res1 = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${fileID}?alt=media`,
+      `${this.apiBaseUrl}/drive/v3/files/${encodeURIComponent(fileID)}?alt=media`,
       {
         method: "GET",
         headers: {
@@ -741,25 +836,38 @@ export class FakeFsGoogleDrive extends FakeFs {
       parentID = this.keyToGDEntity[parentFolderPath].id;
     }
 
+    if (totalSize === 0) {
+      return await this.writeFile(key, new ArrayBuffer(0), mtime, ctime);
+    }
+
     const fileItself = key.split("/").pop()!;
-    const meta: GoogleDriveFileCreateMetadata = {
-      name: fileItself,
-      modifiedTime: unixTimeToStr(mtime, true),
-      createdTime: unixTimeToStr(ctime, true),
-      parents: [parentID],
-    };
+    const prevFileID = this.keyToGDEntity[key]?.id;
+    const isUpdate = prevFileID !== undefined && prevFileID !== "";
+    const meta: GoogleDriveFileCreateMetadata = isUpdate
+      ? {
+          name: fileItself,
+          modifiedTime: unixTimeToStr(mtime, true),
+        }
+      : {
+          name: fileItself,
+          modifiedTime: unixTimeToStr(mtime, true),
+          createdTime: unixTimeToStr(ctime, true),
+          parents: [parentID],
+        };
+    const uploadEndpointBase = isUpdate
+      ? `${this.apiBaseUrl}/upload/drive/v3/files/${encodeURIComponent(prevFileID)}`
+      : `${this.apiBaseUrl}/upload/drive/v3/files`;
     const bodyStr = JSON.stringify(meta);
     const headers: HeadersInit = {
       Authorization: `Bearer ${await this._getAccessToken()}`,
-      "Content-Type": "application/json",
-      "Content-Length": `${bodyStr.length}`,
+      "Content-Type": "application/json; charset=UTF-8",
       "X-Upload-Content-Type": contentType,
       "X-Upload-Content-Length": `${totalSize}`,
     };
     const res = await fetch(
-      "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=kind,fileExtension,md5Checksum,mimeType,parents,size,spaces,id,name,trashed,createdTime,modifiedTime,quotaBytesUsed,originalFilename,fullFileExtension,sha1Checksum,sha256Checksum",
+      `${uploadEndpointBase}?uploadType=resumable&fields=${DRIVE_FILE_FIELDS}`,
       {
-        method: "POST",
+        method: isUpdate ? "PATCH" : "POST",
         headers: headers,
         body: bodyStr,
       }
@@ -840,7 +948,7 @@ export class FakeFsGoogleDrive extends FakeFs {
       const end = Math.min(offset + chunkSize, totalSize) - 1;
       const expectedLen = end - offset + 1;
       const res1 = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${fileID}?alt=media`,
+        `${this.apiBaseUrl}/drive/v3/files/${encodeURIComponent(fileID)}?alt=media`,
         {
           method: "GET",
           headers: {
@@ -888,11 +996,12 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
 
     const res1 = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${fileID}`,
+      `${this.apiBaseUrl}/drive/v3/files/${encodeURIComponent(fileID)}`,
       {
         method: "PATCH",
         headers: {
           Authorization: `Bearer ${await this._getAccessToken()}`,
+          "Content-Type": "application/json",
         },
         body: JSON.stringify({
           trashed: true,
@@ -901,6 +1010,14 @@ export class FakeFsGoogleDrive extends FakeFs {
     );
     if (res1.status !== 200) {
       throw Error(`cannot rm ${key} using fileID=${fileID}`);
+    }
+    delete this.keyToGDEntity[key];
+    if (key.endsWith("/")) {
+      for (const cachedKey of Object.keys(this.keyToGDEntity)) {
+        if (cachedKey.startsWith(key)) {
+          delete this.keyToGDEntity[cachedKey];
+        }
+      }
     }
   }
 
@@ -926,8 +1043,9 @@ export class FakeFsGoogleDrive extends FakeFs {
    * https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke
    */
   async revokeAuth(): Promise<boolean> {
+    const token = await this._getAccessToken();
     const x = await fetch(
-      `https://oauth2.googleapis.com/revoke?token=${this._getAccessToken()}`,
+      `${this.oauthBaseUrl}/revoke?token=${encodeURIComponent(token)}`,
       {
         method: "POST",
         headers: {
