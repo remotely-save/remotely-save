@@ -315,6 +315,8 @@ async function waitForVaultCdpTarget(port, timeoutMs = 45000) {
   );
 }
 
+let lastResetExpectedPaths = null;
+
 function resetLocalVaultContents(vaultDir, filesObj) {
   for (const entry of fs.readdirSync(vaultDir, { withFileTypes: true })) {
     if (entry.name === ".obsidian") continue;
@@ -333,20 +335,46 @@ function resetLocalVaultContents(vaultDir, filesObj) {
     const dt = new Date(sec * 1000);
     fs.utimesSync(full, dt, dt);
   }
+  lastResetExpectedPaths = Object.keys(filesObj)
+    .map((p) => p.replace(/\u00A0|\u202F/g, " ").normalize("NFC"))
+    .sort();
 }
 
 async function waitForObsidianFileCount(cdp, expectedCount, timeoutMs = 15000) {
+  const expectedPathsJson =
+    Array.isArray(lastResetExpectedPaths) &&
+    lastResetExpectedPaths.length === expectedCount
+      ? JSON.stringify(lastResetExpectedPaths)
+      : "null";
   const res = await cdp.evaluate(`
     (async () => {
+      const expectedPaths = ${expectedPathsJson};
       const deadline = Date.now() + ${timeoutMs};
       while (Date.now() < deadline) {
-        const loaded = window.app.vault.getFiles().filter(
+        const allLoaded = window.app.vault.getAllLoadedFiles().filter(
+          (f) => f.path && f.path !== "/" && !f.path.startsWith(".") && !f.path.startsWith("_")
+        );
+        const loadedFiles = window.app.vault.getFiles().filter(
           (f) => !f.path.startsWith(".") && !f.path.startsWith("_")
         );
-        if (loaded.length === ${expectedCount}) {
-          return { ok: true, count: loaded.length, paths: loaded.map((f) => f.path).sort() };
+        const sortedPaths = loadedFiles.map((f) => f.path).sort();
+        const pathsMatch =
+          expectedPaths === null
+            ? loadedFiles.length === ${expectedCount}
+            : JSON.stringify(sortedPaths) === JSON.stringify(expectedPaths);
+        if (pathsMatch) {
+          let allExistOnDisk = true;
+          for (const entry of allLoaded) {
+            if (!(await window.app.vault.adapter.exists(entry.path))) {
+              allExistOnDisk = false;
+              break;
+            }
+          }
+          if (allExistOnDisk) {
+            return { ok: true, count: loadedFiles.length, paths: sortedPaths };
+          }
         }
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 150));
       }
       const finalFiles = window.app.vault.getFiles().filter(
         (f) => !f.path.startsWith(".") && !f.path.startsWith("_")
