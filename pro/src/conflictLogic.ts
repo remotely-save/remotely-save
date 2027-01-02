@@ -16,8 +16,8 @@ import {
   patch,
 } from "node-diff3";
 import type { Entity } from "../../src/baseTypes";
-import { copyFile } from "../../src/copyLogic";
-import type { FakeFs } from "../../src/fsAll";
+import { copyFile, getLargeFileStreamThreshold } from "../../src/copyLogic";
+import { DEFAULT_STREAM_CHUNK_SIZE, type FakeFs } from "../../src/fsAll";
 import { MERGABLE_SIZE } from "./baseTypesPro";
 
 export function isMergable(a: Entity, b?: Entity) {
@@ -170,7 +170,8 @@ export async function mergeFile(
   // because the mtime might be different after upload
   // upload firstly
   const rightEntity = await right.writeFile(key, newArrayBuffer, mtime, mtime);
-  const targetLocalMtime = rightEntity.mtimeCli ?? rightEntity.mtimeSvr ?? mtime;
+  const targetLocalMtime =
+    rightEntity.mtimeCli ?? rightEntity.mtimeSvr ?? mtime;
   // write local secondly
   const leftEntity = await left.writeFile(
     key,
@@ -245,6 +246,64 @@ function arraysAreEqual(arr1: ArrayBuffer, arr2: ArrayBuffer) {
   return true;
 }
 
+async function streamsAreEqual(
+  leftChunks: AsyncIterable<Uint8Array>,
+  rightChunks: AsyncIterable<Uint8Array>
+): Promise<boolean> {
+  const leftIter = leftChunks[Symbol.asyncIterator]();
+  const rightIter = rightChunks[Symbol.asyncIterator]();
+  let leftBuf: Uint8Array = new Uint8Array(0);
+  let leftPos = 0;
+  let rightBuf: Uint8Array = new Uint8Array(0);
+  let rightPos = 0;
+  let leftDone = false;
+  let rightDone = false;
+
+  try {
+    while (true) {
+      while (!leftDone && leftPos >= leftBuf.byteLength) {
+        const next = await leftIter.next();
+        if (next.done) {
+          leftDone = true;
+        } else if (next.value.byteLength > 0) {
+          leftBuf = next.value;
+          leftPos = 0;
+        }
+      }
+      while (!rightDone && rightPos >= rightBuf.byteLength) {
+        const next = await rightIter.next();
+        if (next.done) {
+          rightDone = true;
+        } else if (next.value.byteLength > 0) {
+          rightBuf = next.value;
+          rightPos = 0;
+        }
+      }
+
+      if (leftDone && rightDone) {
+        return true;
+      }
+      if (leftDone !== rightDone) {
+        return false;
+      }
+
+      const cmpLen = Math.min(
+        leftBuf.byteLength - leftPos,
+        rightBuf.byteLength - rightPos
+      );
+      for (let i = 0; i < cmpLen; ++i) {
+        if (leftBuf[leftPos + i] !== rightBuf[rightPos + i]) {
+          return false;
+        }
+      }
+      leftPos += cmpLen;
+      rightPos += cmpLen;
+    }
+  } finally {
+    await Promise.allSettled([leftIter.return?.(), rightIter.return?.()]);
+  }
+}
+
 /**
  * 1. download remote
  * 2. compare
@@ -257,9 +316,47 @@ async function tryDuplicateFileForSameSizes(
   fsLocal: FakeFs,
   fsRemote: FakeFs,
   uploadCallback: (entity: Entity | undefined) => Promise<void>,
-  downloadCallback: (entity: Entity | undefined) => Promise<void>
+  downloadCallback: (entity: Entity | undefined) => Promise<void>,
+  knownPlainSize?: number
 ) {
   console.debug(`tryDuplicateFileForSameSizes: ${key}`);
+
+  if (
+    knownPlainSize !== undefined &&
+    knownPlainSize > 0 &&
+    knownPlainSize >= getLargeFileStreamThreshold() &&
+    (await fsLocal.supportsChunkedRead()) &&
+    (await fsLocal.supportsChunkedWrite()) &&
+    (await fsRemote.supportsChunkedRead()) &&
+    (await fsRemote.supportsChunkedWrite())
+  ) {
+    const eqStream = await streamsAreEqual(
+      fsLocal.readFileChunks(key, knownPlainSize, DEFAULT_STREAM_CHUNK_SIZE),
+      fsRemote.readFileChunks(key, knownPlainSize, DEFAULT_STREAM_CHUNK_SIZE)
+    );
+    if (eqStream) {
+      const entityRemote = await fsRemote.stat(key);
+      const targetRemoteMtime =
+        entityRemote.mtimeCli ?? entityRemote.mtimeSvr ?? Date.now();
+      const downloadResultEntity = await fsLocal.writeFileStream(
+        key,
+        fsLocal.readFileChunks(key, knownPlainSize, DEFAULT_STREAM_CHUNK_SIZE),
+        knownPlainSize,
+        targetRemoteMtime,
+        targetRemoteMtime
+      );
+      await downloadCallback(downloadResultEntity);
+      return;
+    }
+    return await tryDuplicateFileForDiffSizes(
+      key,
+      key2,
+      fsLocal,
+      fsRemote,
+      uploadCallback,
+      downloadCallback
+    );
+  }
 
   // 1. download
   const remoteContent = await fsRemote.readFile(key);
@@ -398,7 +495,8 @@ export async function tryDuplicateFile(
       fsLocal,
       fsRemote,
       uploadCallback,
-      downloadCallback
+      downloadCallback,
+      remotePlainSize
     );
   } else {
     return await tryDuplicateFileForDiffSizes(

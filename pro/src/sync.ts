@@ -1,7 +1,6 @@
 // biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
 import AggregateError from "aggregate-error";
 import PQueue from "p-queue";
-import { getXRegExp } from "../../src/lazyXRegExp";
 import type {
   ConflictActionType,
   DecisionTypeForMixedEntity,
@@ -17,6 +16,7 @@ import type {
 import { copyFile, copyFileOrFolder, copyFolder } from "../../src/copyLogic";
 import type { FakeFs } from "../../src/fsAll";
 import type { FakeFsEncrypt } from "../../src/fsEncrypt";
+import { getXRegExp } from "../../src/lazyXRegExp";
 import {
   type InternalDBs,
   clearPrevSyncRecordByVaultAndProfile,
@@ -162,8 +162,6 @@ export const checkIsSkipItemOrNotByName = (
     throw Error(`checkIsSkipItemOrNotByName meets undefinded key!`);
   }
 
-  let finalIsIgnored: boolean | undefined = undefined;
-
   let enableAllowMode = false;
   let isExplictlyAllowed = false;
   if (onlyAllowPaths !== undefined && onlyAllowPaths.length > 0) {
@@ -179,17 +177,7 @@ export const checkIsSkipItemOrNotByName = (
       }
     }
   }
-  // we want to determine "is skippable or not".
-  // if the key meets the allow list,
-  //     it may or may not be skippable,
-  //     and is deferred to next checking steps
-  // if the key doesn't meet the allow list,
-  //     it must be skippable.
-  if (enableAllowMode && !isExplictlyAllowed) {
-    finalIsIgnored = true; // must be skippable
-  }
-
-  let isExplictlyIgnored = false;
+  let intrinsicIsIgnored: boolean | undefined = undefined;
   if (ignorePaths !== undefined && ignorePaths.length > 0) {
     for (const r of ignorePaths) {
       if (r.trim() === "") {
@@ -197,9 +185,8 @@ export const checkIsSkipItemOrNotByName = (
         continue;
       }
       if (getXRegExp()(r, "A").test(key)) {
-        if (finalIsIgnored === undefined) {
-          isExplictlyIgnored = true;
-          finalIsIgnored = true;
+        if (intrinsicIsIgnored === undefined) {
+          intrinsicIsIgnored = true;
         }
       }
     }
@@ -208,11 +195,11 @@ export const checkIsSkipItemOrNotByName = (
   // sync config, not sync bookmarks: sync config and **force syncing bookmarks as well**
   // not sync config, sync bookmarks: sync bookmars, not other config
   // not sync config, not sync bookmarks: not sync config
-  if (finalIsIgnored === undefined) {
+  if (intrinsicIsIgnored === undefined) {
     if (syncConfigDir) {
       if (isInsideObsFolder(key, configDir)) {
         // force sync everything
-        finalIsIgnored = false;
+        intrinsicIsIgnored = false;
       } else {
         // not config files, do not judge now, do nothing
       }
@@ -220,10 +207,10 @@ export const checkIsSkipItemOrNotByName = (
       // not sync config, sync bookmarks
       if (isBookmarksFile(key, configDir)) {
         // sync everything of bookmarks
-        finalIsIgnored = false;
+        intrinsicIsIgnored = false;
       } else if (isInsideObsFolder(key, configDir)) {
         // not sync any other thing in config
-        finalIsIgnored = true;
+        intrinsicIsIgnored = true;
       } else {
         // not config files, do not judge now, do nothing
       }
@@ -231,7 +218,7 @@ export const checkIsSkipItemOrNotByName = (
       // not sync config, and not sync bookmarks
       if (isInsideObsFolder(key, configDir)) {
         // not sync any thing in config
-        finalIsIgnored = true;
+        intrinsicIsIgnored = true;
       } else {
         // not config files, do not judge now, do nothing
       }
@@ -240,9 +227,8 @@ export const checkIsSkipItemOrNotByName = (
 
   if (isSpecialFolderNameToSkip(key, [])) {
     // some special dirs and files are always skipped
-    if (finalIsIgnored === undefined) {
-      isExplictlyIgnored = true;
-      finalIsIgnored = true;
+    if (intrinsicIsIgnored === undefined) {
+      intrinsicIsIgnored = true;
     }
   }
 
@@ -252,14 +238,17 @@ export const checkIsSkipItemOrNotByName = (
     key === "/" ||
     key === DEFAULT_FILE_NAME_FOR_METADATAONREMOTE ||
     key === DEFAULT_FILE_NAME_FOR_METADATAONREMOTE2;
-  if (finalIsIgnored === undefined) {
-    isExplictlyIgnored = checkIsHidden;
-    finalIsIgnored = checkIsHidden;
+  if (intrinsicIsIgnored === undefined) {
+    intrinsicIsIgnored = checkIsHidden;
   }
 
-  if (finalIsIgnored === undefined) {
+  if (intrinsicIsIgnored === undefined) {
     throw Error(`no finalIsIgnored in checkIsSkipItemOrNotByName for ${key}`);
   }
+
+  const isExplictlyIgnored = intrinsicIsIgnored;
+  const finalIsIgnored =
+    isExplictlyIgnored || (enableAllowMode && !isExplictlyAllowed);
 
   return {
     enableAllowMode: enableAllowMode,
@@ -1125,10 +1114,12 @@ const getSyncPlanInplace = async (
             mixedEntry.decisionBranch = 32;
             mixedEntry.decision = "conflict_created_then_keep_local";
             mixedEntry.change = true;
+            keptFolder.add(getParentFolder(key));
           } else if (syncDirection === "incremental_pull_only") {
             mixedEntry.decisionBranch = 33;
             mixedEntry.decision = "conflict_created_then_do_nothing";
             mixedEntry.change = false;
+            keptFolder.add(getParentFolder(key));
           } else if (syncDirection === "incremental_pull_and_delete_only") {
             if (
               key === `${configDir}/` ||
@@ -1136,8 +1127,8 @@ const getSyncPlanInplace = async (
             ) {
               // special: never delete .obsidian/bookmarks.json file!
               mixedEntry.decisionBranch = 139;
-              mixedEntry.decision = "conflict_created_then_keep_local";
-              mixedEntry.change = true;
+              mixedEntry.decision = "conflict_created_then_do_nothing";
+              mixedEntry.change = false;
               keptFolder.add(getParentFolder(key));
             } else {
               mixedEntry.decisionBranch = 39;
@@ -1468,10 +1459,7 @@ const dispatchOperationToActualV3 = async (
       // we don't need to update prevSync, because the record is already there!
 
       // but we might need to update content, because it's a new feature
-      if (
-        conflictAction === "smart_conflict" &&
-        r.local !== undefined
-      ) {
+      if (conflictAction === "smart_conflict" && r.local !== undefined) {
         if (isMergable(r.local)) {
           const k = await getFileContentHistoryByVaultAndProfile(
             db,
@@ -1488,10 +1476,7 @@ const dispatchOperationToActualV3 = async (
               await fsLocal.readFile(r.local.key!)
             );
           }
-        } else if (
-          r.key.endsWith(".md") ||
-          r.key.endsWith(".markdown")
-        ) {
+        } else if (r.key.endsWith(".md") || r.key.endsWith(".markdown")) {
           await clearFileContentHistoryByVaultAndProfile(
             db,
             vaultRandomID,
@@ -1516,10 +1501,7 @@ const dispatchOperationToActualV3 = async (
             profileID,
             entity
           );
-          if (
-            conflictAction === "smart_conflict" &&
-            r.local !== undefined
-          ) {
+          if (conflictAction === "smart_conflict" && r.local !== undefined) {
             if (isMergable(r.local)) {
               await upsertFileContentHistoryByVaultAndProfile(
                 db,
@@ -1528,10 +1510,7 @@ const dispatchOperationToActualV3 = async (
                 entity,
                 await fsLocal.readFile(r.local.key!)
               );
-            } else if (
-              r.key.endsWith(".md") ||
-              r.key.endsWith(".markdown")
-            ) {
+            } else if (r.key.endsWith(".md") || r.key.endsWith(".markdown")) {
               await clearFileContentHistoryByVaultAndProfile(
                 db,
                 vaultRandomID,

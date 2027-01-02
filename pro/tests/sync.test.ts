@@ -1,5 +1,5 @@
 import { strict as assert } from "assert";
-import { checkIsSkipItemOrNotByName } from "../src/sync";
+import { checkIsSkipItemOrNotByName, getSkipItemsByList } from "../src/sync";
 
 describe("Sync: checkIsSkipItemOrNotByName", () => {
   it("should be ok everywhere for empty config", async () => {
@@ -60,20 +60,25 @@ describe("Sync: checkIsSkipItemOrNotByName", () => {
     ).finalIsIgnored;
     assert.ok(!isSkip);
 
-    // if we deny a folder, we have to deny all the sub files
-    // TODO: it's soooo hard to do the path resolution in this func with regex,
-    //       so we defer the detection to later steps now.
-    //       the test here doesn't work.
-    // isSkip = checkIsSkipItemOrNotByName(
-    //   'xxx/yyy.md',
-    //   false,
-    //   false,
-    //   false,
-    //   '.obsidian',
-    //   /*    ignorePaths */ ['xxx/$'],
-    //   /* onlyAllowPaths */ []
-    // ).finalIsIgnored;
-    // assert.ok(isSkip);
+    // When a folder itself is explicitly ignored (`xxx/$`), getSkipItemsByList propagates it to all sub-files
+    const denyFolderMap = Object.fromEntries(
+      ["xxx/", "xxx/yyy.md", "zzz.md"].map((k) => [
+        k,
+        checkIsSkipItemOrNotByName(
+          k,
+          false,
+          false,
+          false,
+          ".obsidian",
+          /*    ignorePaths */ ["^xxx/$"],
+          /* onlyAllowPaths */ []
+        ),
+      ])
+    );
+    const denySkipped = new Set(getSkipItemsByList(denyFolderMap));
+    assert.equal(denySkipped.has("xxx/"), true);
+    assert.equal(denySkipped.has("xxx/yyy.md"), true);
+    assert.equal(denySkipped.has("zzz.md"), false);
   });
 
   it("should be ok for allow list", async () => {
@@ -110,20 +115,33 @@ describe("Sync: checkIsSkipItemOrNotByName", () => {
     ).finalIsIgnored;
     assert.ok(isSkip);
 
-    // should NOT skip because we allow the sub file AND not deny the folder
-    // TODO: it's soooo hard to do the path resolution in this func with regex,
-    //       so we defer the detection to later steps now.
-    //       the test here doesn't work.
-    // isSkip = checkIsSkipItemOrNotByName(
-    //   'xxx/',
-    //   false,
-    //   false,
-    //   false,
-    //   '.obsidian',
-    //   /*    ignorePaths */ [],
-    //   /* onlyAllowPaths */ ['xxx/yyy.md']
-    // ).finalIsIgnored;
-    // assert.ok(!isSkip);
+    // When a deep sub-file is explicitly allowed (`xxx/yyy.md`), getSkipItemsByList un-ignores all ancestor folders
+    const allowChildMap = Object.fromEntries(
+      [
+        "xxx/",
+        "xxx/sub/",
+        "xxx/sub/yyy.md",
+        "xxx/sub/other.md",
+        "unrelated/",
+      ].map((k) => [
+        k,
+        checkIsSkipItemOrNotByName(
+          k,
+          false,
+          false,
+          false,
+          ".obsidian",
+          /*    ignorePaths */ [],
+          /* onlyAllowPaths */ ["^xxx/sub/yyy\\.md$"]
+        ),
+      ])
+    );
+    const allowSkipped = new Set(getSkipItemsByList(allowChildMap));
+    assert.equal(allowSkipped.has("xxx/"), false);
+    assert.equal(allowSkipped.has("xxx/sub/"), false);
+    assert.equal(allowSkipped.has("xxx/sub/yyy.md"), false);
+    assert.equal(allowSkipped.has("xxx/sub/other.md"), true);
+    assert.equal(allowSkipped.has("unrelated/"), true);
   });
 
   it("should detect the name by two lists together", async () => {
@@ -150,5 +168,39 @@ describe("Sync: checkIsSkipItemOrNotByName", () => {
       /* onlyAllowPaths */ ["xxx/yyy.md"]
     ).finalIsIgnored;
     assert.ok(isSkip);
+
+    // Row 5 & Row 6 truth-table check: explicit folder ignore (`^secret/$`) must beat child allow (`\.md$`)
+    // without letting the child un-ignore `secret/`, and disabled `.obsidian` must stay explicitly ignored.
+    const combinedMap = Object.fromEntries(
+      [
+        "secret/",
+        "secret/plan.md",
+        "public/",
+        "public/readme.md",
+        ".obsidian/",
+        ".obsidian/app.json",
+      ].map((k) => [
+        k,
+        checkIsSkipItemOrNotByName(
+          k,
+          false,
+          false,
+          false,
+          ".obsidian",
+          /*    ignorePaths */ ["^secret/$"],
+          /* onlyAllowPaths */ ["\\.md$", "\\.json$"]
+        ),
+      ])
+    );
+    assert.equal(combinedMap["secret/"].isExplictlyIgnored, true);
+    assert.equal(combinedMap[".obsidian/"].isExplictlyIgnored, true);
+    assert.equal(combinedMap[".obsidian/app.json"].isExplictlyIgnored, true);
+    const combinedSkipped = new Set(getSkipItemsByList(combinedMap));
+    assert.equal(combinedSkipped.has("secret/"), true);
+    assert.equal(combinedSkipped.has("secret/plan.md"), true);
+    assert.equal(combinedSkipped.has(".obsidian/"), true);
+    assert.equal(combinedSkipped.has(".obsidian/app.json"), true);
+    assert.equal(combinedSkipped.has("public/"), false);
+    assert.equal(combinedSkipped.has("public/readme.md"), false);
   });
 });
