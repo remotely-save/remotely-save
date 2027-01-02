@@ -601,12 +601,14 @@ export default class RemotelySavePlugin extends Plugin {
         profileID
       );
     } catch (err: unknown) {
-      new Notice(
-        err instanceof Error
-          ? err.message
-          : "error of prepareDBAndVaultRandomID",
-        10 * 1000
-      );
+      const errMsg =
+        typeof err === "object" &&
+        err !== null &&
+        "message" in err &&
+        typeof (err as { message?: unknown }).message === "string"
+          ? (err as { message: string }).message
+          : "error of prepareDBAndVaultRandomID";
+      new Notice(errMsg, 10 * 1000);
       throw err;
     }
 
@@ -765,7 +767,10 @@ export default class RemotelySavePlugin extends Plugin {
             }
           );
 
-          if (rsp === undefined || rsp.error !== undefined) {
+          if (rsp === undefined) {
+            throw Error("OneDrive auth request failed");
+          }
+          if (rsp.error !== undefined) {
             new Notice(`${JSON.stringify(rsp)}`);
             throw Error(`${JSON.stringify(rsp)}`);
           }
@@ -849,7 +854,10 @@ export default class RemotelySavePlugin extends Plugin {
             }
           );
 
-          if (rsp === undefined || rsp.error !== undefined) {
+          if (rsp === undefined) {
+            throw Error("OneDrive auth request failed");
+          }
+          if (rsp.error !== undefined) {
             new Notice(`${JSON.stringify(rsp)}`);
             throw Error(`${JSON.stringify(rsp)}`);
           }

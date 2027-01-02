@@ -153,7 +153,7 @@ export const sendAuthReq = async (
   authority: string,
   authCode: string,
   verifier: string,
-  errorCallBack?: ErrorCallbackFunc
+  errorCallBack: ErrorCallbackFunc
 ) => {
   // // original code snippets for references
   // const authResponse = await pca.acquireTokenByCode({
@@ -198,7 +198,7 @@ export const sendAuthReq = async (
     }
   } catch (e) {
     console.error(e);
-    await errorCallBack?.(e);
+    await errorCallBack(e);
   }
 };
 
@@ -617,7 +617,7 @@ export class FakeFsOnedriveFull extends FakeFs {
    */
   async _putUint8ArrayByRange(
     pathFragOrig: string,
-    payload: Uint8Array,
+    payload: Uint8Array<ArrayBuffer>,
     rangeStart: number,
     rangeEnd: number,
     size: number
@@ -649,7 +649,7 @@ export class FakeFsOnedriveFull extends FakeFs {
     } else {
       const res = await fetch(theUrl, {
         method: "PUT",
-        body: bufferToArrayBuffer(payload.subarray(rangeStart, rangeEnd)),
+        body: payload.subarray(rangeStart, rangeEnd),
         headers: {
           "Content-Length": `${rangeEnd - rangeStart}`,
           "Content-Range": `bytes ${rangeStart}-${rangeEnd - 1}/${size}`,

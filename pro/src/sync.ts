@@ -1728,7 +1728,7 @@ export type CallbackSyncProcessFunc = (
   realTotalCount: number,
   pathName: string,
   decision: DecisionTypeForMixedEntity | undefined
-) => Promise<void> | void;
+) => unknown;
 
 export const doActualSync = async (
   mixedEntityMappings: Record<string, MixedEntity>,
@@ -1955,20 +1955,14 @@ export async function syncer(
   configSaver: SaveConfigFunc,
   getProtectModifyPercentageErrorStrFunc: ProtectModifyPercentageErrorStrFunc,
   markIsSyncingFunc: (isSyncing: boolean) => void,
-  notifyFunc?: (s: SyncTriggerSourceType, step: number) => Promise<void> | void,
-  errNotifyFunc?: (
-    s: SyncTriggerSourceType,
-    error: Error
-  ) => Promise<void> | void,
-  ribboonFunc?: (
-    s: SyncTriggerSourceType,
-    step: number
-  ) => Promise<void> | void,
+  notifyFunc?: (s: SyncTriggerSourceType, step: number) => unknown,
+  errNotifyFunc?: (s: SyncTriggerSourceType, error: Error) => unknown,
+  ribboonFunc?: (s: SyncTriggerSourceType, step: number) => unknown,
   statusBarFunc?: (
     s: SyncTriggerSourceType,
     step: number,
     everythingOk: boolean
-  ) => Promise<void> | void,
+  ) => unknown,
   callbackSyncProcess?: CallbackSyncProcessFunc
 ) {
   console.info(`starting sync.`);

@@ -131,7 +131,7 @@ export const copyArrayBuffer = (src: ArrayBuffer) => {
  * @param hex
  * @returns
  */
-export const hexStringToTypedArray = (hex: string) => {
+export const hexStringToTypedArray = (hex: string): Uint8Array<ArrayBuffer> => {
   const f = hex.match(/[\da-f]{2}/gi);
   if (f === null) {
     throw Error(`input ${hex} is not hex, no way to transform`);
@@ -377,19 +377,6 @@ const getCircularReplacer = () => {
   };
 };
 
-const isErrorLike = (x: unknown): x is { message: string; stack: string } => {
-  if (typeof x !== "object" || x === null) {
-    return false;
-  }
-  const candidate = x as { message?: unknown; stack?: unknown };
-  return (
-    Boolean(candidate.stack) &&
-    Boolean(candidate.message) &&
-    typeof candidate.stack === "string" &&
-    typeof candidate.message === "string"
-  );
-};
-
 /**
  * Convert arbitrary value to string.
  * @param x
@@ -412,8 +399,19 @@ export const toText = (x: unknown) => {
     return `${x}`;
   }
 
-  if (x instanceof Error || isErrorLike(x)) {
-    return `ERROR! MESSAGE: ${x.message}, STACK: ${x.stack}`;
+  const candidate =
+    (typeof x === "object" || typeof x === "function") && x !== null
+      ? (x as { message?: unknown; stack?: unknown })
+      : undefined;
+  if (
+    x instanceof Error ||
+    (candidate?.stack &&
+      candidate?.message &&
+      typeof candidate.stack === "string" &&
+      typeof candidate.message === "string")
+  ) {
+    const errObj = x as { message: string; stack: string };
+    return `ERROR! MESSAGE: ${errObj.message}, STACK: ${errObj.stack}`;
   }
 
   try {
@@ -941,7 +939,8 @@ export async function withRetryOn429<T>(
       return await fn();
     } catch (error: unknown) {
       const status =
-        typeof error === "object" && error !== null && "status" in error
+        (typeof error === "object" || typeof error === "function") &&
+        error !== null
           ? (error as { status?: unknown }).status
           : undefined;
       if (status === 429 && remaining > 0) {

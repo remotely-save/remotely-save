@@ -27,9 +27,9 @@ export const ONEDRIVE_AUTHORITY = global.DEFAULT_ONEDRIVE_AUTHORITY;
 
 export const DEFAULT_CONTENT_TYPE = "application/octet-stream";
 
-export type SaveConfigFunc = () => Promise<void>;
-export type ErrorCallbackFunc = (err: unknown) => Promise<void> | void;
-export type CheckConnectCallbackFunc = (err: unknown) => void;
+export type SaveConfigFunc = () => Promise<unknown>;
+export type ErrorCallbackFunc = (err: unknown) => unknown;
+export type CheckConnectCallbackFunc = (err: unknown) => unknown;
 
 export type SUPPORTED_SERVICES_TYPE =
   | "s3"
