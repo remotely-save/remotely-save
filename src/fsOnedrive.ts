@@ -235,21 +235,54 @@ export const sendRefreshTokenReq = async (
   }
 };
 
+const parseExpiresInSeconds = (rawExpiresIn: unknown): number => {
+  const parsed = Number(rawExpiresIn);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 3600;
+};
+
+const computeAccessTokenExpiresAtTime = (
+  nowMs: number,
+  expiresInSeconds: number,
+  maxSkewMs: number
+): number => {
+  const ttlMs = expiresInSeconds * 1000;
+  const skewMs = Math.min(maxSkewMs, Math.floor(ttlMs * 0.5));
+  return nowMs + ttlMs - skewMs;
+};
+
 export const setConfigBySuccessfullAuthInplace = async (
   config: OnedriveConfig,
   authRes: AccessCodeResponseSuccessfulType,
   saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
+  if (
+    authRes === undefined ||
+    authRes === null ||
+    typeof authRes.access_token !== "string" ||
+    authRes.access_token.length === 0
+  ) {
+    throw Error("Invalid OneDrive auth response: missing access_token");
+  }
   console.info("start updating local info of OneDrive token");
+  const now = Date.now();
+  const expiresInSeconds = parseExpiresInSeconds(authRes.expires_in);
   config.accessToken = authRes.access_token;
-  config.accessTokenExpiresAtTime =
-    Date.now() + authRes.expires_in - 5 * 60 * 1000;
-  config.accessTokenExpiresInSeconds = authRes.expires_in;
-  config.refreshToken = authRes.refresh_token!;
+  config.accessTokenExpiresAtTime = computeAccessTokenExpiresAtTime(
+    now,
+    expiresInSeconds,
+    5 * 60 * 1000
+  );
+  config.accessTokenExpiresInSeconds = expiresInSeconds;
+  if (
+    typeof authRes.refresh_token === "string" &&
+    authRes.refresh_token.length > 0
+  ) {
+    config.refreshToken = authRes.refresh_token;
+  }
 
   // manually set it expired after 80 days;
   config.credentialsShouldBeDeletedAtTime =
-    Date.now() + OAUTH2_FORCE_EXPIRE_MILLISECONDS;
+    now + OAUTH2_FORCE_EXPIRE_MILLISECONDS;
 
   if (saveUpdatedConfigFunc !== undefined) {
     await saveUpdatedConfigFunc();
@@ -527,6 +560,8 @@ ${constructFromDriveItemToEntityError(x)}`
 // The client.
 ////////////////////////////////////////////////////////////////////////////////
 
+const inflightRefreshByConfig = new WeakMap<OnedriveConfig, Promise<string>>();
+
 // to adapt to the required interface
 class MyAuthProvider implements AuthenticationProvider {
   onedriveConfig: OnedriveConfig;
@@ -539,7 +574,7 @@ class MyAuthProvider implements AuthenticationProvider {
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
   }
 
-  async getAccessToken() {
+  async getAccessToken(): Promise<string> {
     if (
       this.onedriveConfig.accessToken === "" ||
       this.onedriveConfig.refreshToken === ""
@@ -550,28 +585,61 @@ class MyAuthProvider implements AuthenticationProvider {
     const currentTs = Date.now();
     if (this.onedriveConfig.accessTokenExpiresAtTime > currentTs) {
       return this.onedriveConfig.accessToken;
-    } else {
-      // use refreshToken to refresh
-      const r = await sendRefreshTokenReq(
-        this.onedriveConfig.clientID,
-        this.onedriveConfig.authority,
-        this.onedriveConfig.refreshToken
-      );
-      if (r.error !== undefined) {
-        throw Error(
-          `Error while refreshing accessToken: ${r.error}, ${r.error_codes}: ${r.error_description}`
-        );
-      }
-      const r2 = r;
-      this.onedriveConfig.accessToken = r2.access_token;
-      this.onedriveConfig.refreshToken = r2.refresh_token!;
-      this.onedriveConfig.accessTokenExpiresInSeconds = r2.expires_in;
-      this.onedriveConfig.accessTokenExpiresAtTime =
-        currentTs + r2.expires_in * 1000 - 60 * 2 * 1000;
-      await this.saveUpdatedConfigFunc();
-      console.info("Onedrive accessToken updated");
-      return this.onedriveConfig.accessToken;
     }
+
+    const existingRefresh = inflightRefreshByConfig.get(this.onedriveConfig);
+    if (existingRefresh !== undefined) {
+      return await existingRefresh;
+    }
+
+    const refreshTask = this.refreshAccessToken();
+    inflightRefreshByConfig.set(this.onedriveConfig, refreshTask);
+    try {
+      return await refreshTask;
+    } finally {
+      if (inflightRefreshByConfig.get(this.onedriveConfig) === refreshTask) {
+        inflightRefreshByConfig.delete(this.onedriveConfig);
+      }
+    }
+  }
+
+  private async refreshAccessToken(): Promise<string> {
+    // use refreshToken to refresh
+    const r = await sendRefreshTokenReq(
+      this.onedriveConfig.clientID,
+      this.onedriveConfig.authority,
+      this.onedriveConfig.refreshToken
+    );
+    if (r.error !== undefined) {
+      const r2 = r;
+      throw Error(
+        `Error while refreshing accessToken: ${r2.error}, ${r2.error_codes}: ${r2.error_description}`
+      );
+    }
+    const r2 = r;
+    if (typeof r2?.access_token !== "string" || r2.access_token.length === 0) {
+      throw Error(
+        "Error while refreshing accessToken: missing access_token in response"
+      );
+    }
+    const refreshedAt = Date.now();
+    const expiresInSeconds = parseExpiresInSeconds(r2.expires_in);
+    this.onedriveConfig.accessToken = r2.access_token;
+    if (typeof r2.refresh_token === "string" && r2.refresh_token.length > 0) {
+      this.onedriveConfig.refreshToken = r2.refresh_token;
+    }
+    this.onedriveConfig.accessTokenExpiresInSeconds = expiresInSeconds;
+    this.onedriveConfig.accessTokenExpiresAtTime =
+      computeAccessTokenExpiresAtTime(
+        refreshedAt,
+        expiresInSeconds,
+        60 * 2 * 1000
+      );
+    this.onedriveConfig.credentialsShouldBeDeletedAtTime =
+      refreshedAt + OAUTH2_FORCE_EXPIRE_MILLISECONDS;
+    await this.saveUpdatedConfigFunc();
+    console.info("Onedrive accessToken updated");
+    return this.onedriveConfig.accessToken;
   }
 }
 
