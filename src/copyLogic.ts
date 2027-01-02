@@ -61,6 +61,14 @@ export async function copyFile(key: string, left: FakeFs, right: FakeFs) {
   }
 
   const content = await left.readFile(key);
+  if (
+    !(content instanceof ArrayBuffer) &&
+    Object.prototype.toString.call(content) !== "[object ArrayBuffer]"
+  ) {
+    throw Error(
+      `error copying ${left.kind}=>${right.kind}: readFile(${key}) did not return an ArrayBuffer`
+    );
+  }
 
   if (statsLeft.size === undefined || statsLeft.size === 0) {
     // some weird bugs on android not returning size. just ignore them

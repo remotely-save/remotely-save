@@ -325,7 +325,10 @@ export class FakeFsKoofr extends FakeFs {
 
     if (this.placeID === undefined || this.placeID === "") {
       const { data, error } = await this.client.GET("/api/v2.1/places");
-      const primaryPlaceID = data?.places.filter((x) => x.isPrimary)[0].id;
+      if (error !== undefined) {
+        throw Error(JSON.stringify(error));
+      }
+      const primaryPlaceID = data?.places?.find((x) => x.isPrimary)?.id;
       this.placeID = primaryPlaceID ?? "";
 
       if (this.placeID === "") {
@@ -349,6 +352,9 @@ export class FakeFsKoofr extends FakeFs {
           },
         }
       );
+      if (error !== undefined) {
+        throw Error(JSON.stringify(error));
+      }
       const x = data?.files.filter((x) => x.name === this.remoteBaseDir);
       if ((x?.length ?? 0) > 0) {
         this.vaultFolderExists = true;
@@ -389,8 +395,18 @@ export class FakeFsKoofr extends FakeFs {
     if (error !== undefined) {
       throw Error(JSON.stringify(error));
     }
+    if (typeof data !== "string") {
+      return [];
+    }
+    const lines = data
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (lines.length === 0) {
+      return [];
+    }
     const items = JSON.parse(
-      `[${data.trim().split("\n").join(",")}]`
+      `[${lines.join(",")}]`
     ) as FilesListRecursiveItem[];
     const entities = items.filter((x) => x.path !== "/").map(fromItemToEntity);
     return entities;
@@ -488,7 +504,9 @@ export class FakeFsKoofr extends FakeFs {
           },
           path: { mountId: this.placeID },
         },
-
+        headers: {
+          "Content-Type": "application/octet-stream",
+        },
         body: content as unknown as string,
         bodySerializer(body) {
           return body;
@@ -508,7 +526,7 @@ export class FakeFsKoofr extends FakeFs {
 
   async readFile(key: string): Promise<ArrayBuffer> {
     await this._init();
-    const { data, error } = await this.client.GET(
+    const { data, error, response } = await this.client.GET(
       "/content/api/v2.1/mounts/{mountId}/files/get",
       {
         params: {
@@ -521,7 +539,21 @@ export class FakeFsKoofr extends FakeFs {
     if (error !== undefined) {
       throw Error(JSON.stringify(error));
     }
-    return data;
+    // openapi-fetch short-circuits HTTP 204 and Content-Length: 0 responses to `{}`
+    // before running `parseAs: "arrayBuffer"`, so normalize empty responses to ArrayBuffer(0).
+    if (
+      data instanceof ArrayBuffer ||
+      Object.prototype.toString.call(data) === "[object ArrayBuffer]"
+    ) {
+      return data;
+    }
+    if (
+      response.status === 204 ||
+      response.headers.get("Content-Length") === "0"
+    ) {
+      return new ArrayBuffer(0);
+    }
+    return await response.arrayBuffer();
   }
 
   async rename(key1: string, key2: string): Promise<void> {
