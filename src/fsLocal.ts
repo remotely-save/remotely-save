@@ -10,7 +10,13 @@ import {
   rechunkAsyncIterable,
 } from "./fsAll";
 
-import { type FileManager, TFile, TFolder, type Vault } from "obsidian";
+import {
+  type FileManager,
+  Platform,
+  TFile,
+  TFolder,
+  type Vault,
+} from "obsidian";
 import {
   bufferToArrayBuffer,
   mkdirpInVault,
@@ -19,7 +25,10 @@ import {
   statFix,
   unixTimeToStr,
 } from "./misc";
-import { listFilesInObsFolder } from "./obsFolderLister";
+import {
+  listAllowedHiddenPathsInVault,
+  listFilesInObsFolder,
+} from "./obsFolderLister";
 import type { Profiler } from "./profiler";
 
 export class FakeFsLocal extends FakeFs {
@@ -32,6 +41,8 @@ export class FakeFsLocal extends FakeFs {
   deleteToWhere: "obsidian" | "system";
   fileManager?: FileManager;
   isMobile: boolean;
+  onlyAllowPaths: string[];
+  restrictInvalidPathChars: boolean;
   kind: "local";
   constructor(
     vault: Vault,
@@ -42,7 +53,9 @@ export class FakeFsLocal extends FakeFs {
     profiler: Profiler | undefined,
     deleteToWhere: "obsidian" | "system",
     fileManager?: FileManager,
-    isMobile = false
+    isMobile = false,
+    onlyAllowPaths: string[] = [],
+    restrictInvalidPathChars?: boolean
   ) {
     super();
 
@@ -55,6 +68,14 @@ export class FakeFsLocal extends FakeFs {
     this.deleteToWhere = deleteToWhere;
     this.fileManager = fileManager;
     this.isMobile = isMobile;
+    this.onlyAllowPaths = onlyAllowPaths;
+    this.restrictInvalidPathChars =
+      restrictInvalidPathChars ??
+      Boolean(
+        (Platform as { isWin?: boolean; isAndroid?: boolean }).isWin ||
+          (Platform as { isWin?: boolean; isAndroid?: boolean }).isAndroid ||
+          (Platform as { isAndroidApp?: boolean }).isAndroidApp
+      );
     this.kind = "local";
   }
 
@@ -135,6 +156,25 @@ export class FakeFsLocal extends FakeFs {
         local.push(f);
       }
       this.profiler?.insert("finish syncConfigDir");
+    }
+
+    if (
+      this.onlyAllowPaths !== undefined &&
+      this.onlyAllowPaths.some((p) => p.trim() !== "")
+    ) {
+      const seenKeys = new Set(local.map((e) => e.key ?? e.keyRaw));
+      const allowedHidden = await listAllowedHiddenPathsInVault(
+        this.vault,
+        this.configDir,
+        this.onlyAllowPaths
+      );
+      for (const f of allowedHidden) {
+        const k = f.key ?? f.keyRaw;
+        if (!seenKeys.has(k)) {
+          seenKeys.add(k);
+          local.push(f);
+        }
+      }
     }
 
     this.profiler?.insert("finish walk for local");

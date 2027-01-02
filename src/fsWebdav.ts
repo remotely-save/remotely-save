@@ -35,6 +35,7 @@ import {
   splitFileSizeToChunkRanges,
   withRetryOnStatusCodes,
 } from "./misc";
+import { isValidHttpHeaderName } from "./pathAndNetworkUtils";
 import { chooseWebdavAddress } from "./webdavFallback";
 
 export const WEBDAV_RETRYABLE_STATUS_CODES = [425, 429] as const;
@@ -144,28 +145,21 @@ if (VALID_REQURL) {
       }
 
       // console.debug(`after request:`);
-      const rspHeaders = objKeyToLower({ ...r.headers });
-      // console.debug(`rspHeaders: ${JSON.stringify(rspHeaders, null, 2)}`);
-      for (const key in rspHeaders) {
-        if (rspHeaders.hasOwnProperty(key)) {
-          // avoid the error:
-          // Failed to read the 'headers' property from 'ResponseInit': String contains non ISO-8859-1 code point.
-          // const possibleNonAscii = [
-          //   "Content-Disposition",
-          //   "X-Accel-Redirect",
-          //   "X-Outfilename",
-          //   "X-Sendfile"
-          // ];
-          // for (const p of possibleNonAscii) {
-          //   if (key === p || key === p.toLowerCase()) {
-          //     rspHeaders[key] = encodeURIComponent(rspHeaders[key]);
-          //   }
-          // }
-          if (!onlyLatin1(rspHeaders[key])) {
-            // console.debug(`rspHeaders[key] needs encode: ${key}`);
-            rspHeaders[key] = encodeURIComponent(rspHeaders[key]);
-          }
+      const rawRspHeaders = objKeyToLower({ ...r.headers });
+      const rspHeaders: Record<string, string> = {};
+      for (const key of Object.keys(rawRspHeaders)) {
+        if (!isValidHttpHeaderName(key)) {
+          // Drop non-RFC-7230 token header names (e.g. Android HTTP/2 ':status' or empty keys, #953)
+          continue;
         }
+        const rawVal = rawRspHeaders[key];
+        if (rawVal === undefined || rawVal === null) {
+          continue;
+        }
+        const strVal = String(rawVal);
+        rspHeaders[key] = onlyLatin1(strVal)
+          ? strVal
+          : encodeURIComponent(strVal);
       }
 
       let r2: Response | undefined = undefined;
@@ -554,7 +548,8 @@ export class FakeFsWebdav extends FakeFs {
       retries,
       initialDelay,
       30000,
-      this.retrySleep
+      this.retrySleep,
+      true
     );
   }
 
@@ -1532,14 +1527,45 @@ export class FakeFsWebdav extends FakeFs {
     await this._init();
     try {
       const remoteFileName = this._resolveWebdavPath(key);
-      await this.withRetry(async () => {
-        await this.client.deleteFile(remoteFileName);
-      });
+      try {
+        await this.withRetry(async () => {
+          await this.client.deleteFile(remoteFileName);
+        });
+      } catch (delErr) {
+        const delStatus =
+          typeof delErr === "object" && delErr !== null
+            ? ((delErr as { status?: unknown }).status ??
+              (delErr as { response?: { status?: unknown } }).response?.status)
+            : undefined;
+        if (
+          key.endsWith("/") &&
+          remoteFileName.endsWith("/") &&
+          (delStatus === 403 || delStatus === 405)
+        ) {
+          const withoutTrailingSlash = remoteFileName.replace(/\/+$/, "");
+          if (withoutTrailingSlash !== "") {
+            await this.withRetry(async () => {
+              await this.client.deleteFile(withoutTrailingSlash);
+            });
+          } else {
+            throw delErr;
+          }
+        } else {
+          throw delErr;
+        }
+      }
       this.rawWebdavPathMap.delete(key.normalize("NFC"));
-      // console.info(`delete ${remoteFileName} succeeded`);
     } catch (err) {
-      console.error("some error while deleting");
-      console.error(err);
+      const status =
+        typeof err === "object" && err !== null
+          ? ((err as { status?: unknown }).status ??
+            (err as { response?: { status?: unknown } }).response?.status)
+          : undefined;
+      if (status === 404) {
+        this.rawWebdavPathMap.delete(key.normalize("NFC"));
+        return;
+      }
+      throw err;
     }
   }
 

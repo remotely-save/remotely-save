@@ -292,7 +292,8 @@ export default class RemotelySavePlugin extends Plugin {
       profiler,
       this.settings.deleteToWhere ?? "system",
       this.app.fileManager,
-      Platform.isMobile
+      Platform.isMobile,
+      this.settings.onlyAllowPaths ?? []
     );
     const fsRemote = getClient(
       this.settings,
@@ -1931,6 +1932,67 @@ export default class RemotelySavePlugin extends Plugin {
     }
   }
 
+  private getVaultIdMarkerFilePath(): string {
+    return `${this.app.vault.configDir}/plugins/${this.manifest.id}/.vault-id`;
+  }
+
+  private async loadVaultRandomIDFromMarkerFile(): Promise<string> {
+    try {
+      const p = this.getVaultIdMarkerFilePath();
+      if (await this.app.vault.adapter.exists(p)) {
+        const raw = await this.app.vault.adapter.read(p);
+        if (typeof raw === "string" && raw.trim() !== "") {
+          return raw.trim();
+        }
+      }
+    } catch {
+      // ignore optional marker read failure
+    }
+    return "";
+  }
+
+  private async saveVaultRandomIDToMarkerFile(
+    vaultRandomID: string
+  ): Promise<void> {
+    try {
+      if (vaultRandomID.trim() !== "") {
+        await this.app.vault.adapter.write(
+          this.getVaultIdMarkerFilePath(),
+          vaultRandomID.trim()
+        );
+      }
+    } catch {
+      // ignore optional marker write failure
+    }
+  }
+
+  private collectLoadedFilesFingerprint(): Array<{
+    key: string;
+    size: number;
+  }> {
+    try {
+      const loaded = this.app.vault.getAllLoadedFiles?.() ?? [];
+      const out: Array<{ key: string; size: number }> = [];
+      for (const item of loaded) {
+        if (
+          item &&
+          typeof item.path === "string" &&
+          "stat" in item &&
+          item.stat &&
+          typeof (item.stat as { size?: unknown }).size === "number"
+        ) {
+          out.push({
+            key: item.path.replace(/^\/+/, "").normalize("NFC"),
+            size: (item.stat as { size: number }).size,
+          });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
   async prepareDBAndVaultRandomID(
     vaultBasePath: string,
     vaultRandomIDFromOldConfigFile: string,
@@ -1939,6 +2001,15 @@ export default class RemotelySavePlugin extends Plugin {
   ) {
     const vaultRandomIDFromLocalStorage =
       this.loadVaultRandomIDFromLocalStorage();
+    const vaultRandomIDFromMarkerFile =
+      vaultRandomIDFromLocalStorage === ""
+        ? await this.loadVaultRandomIDFromMarkerFile()
+        : "";
+    const localFilesFingerprint =
+      vaultRandomIDFromLocalStorage === "" &&
+      vaultRandomIDFromMarkerFile === ""
+        ? this.collectLoadedFilesFingerprint()
+        : undefined;
     const { db, vaultRandomID } = await prepareDBs(
       vaultBasePath,
       vaultRandomIDFromOldConfigFile,
@@ -1946,11 +2017,14 @@ export default class RemotelySavePlugin extends Plugin {
       {
         rawVaultBasePath,
         vaultRandomIDFromLocalStorage,
+        vaultRandomIDFromMarkerFile,
+        localFilesFingerprint,
       }
     );
     this.db = db;
     this.vaultRandomID = vaultRandomID;
     this.saveVaultRandomIDToLocalStorage(vaultRandomID);
+    void this.saveVaultRandomIDToMarkerFile(vaultRandomID);
   }
 
   enableAutoSyncIfSet() {

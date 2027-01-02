@@ -19,6 +19,7 @@ import type { FakeFsEncrypt } from "../../src/fsEncrypt";
 import { getXRegExp } from "../../src/lazyXRegExp";
 import {
   type InternalDBs,
+  clearAllPrevSyncRecordByVaultAndProfile,
   clearPrevSyncRecordByVaultAndProfile,
   getAllPrevSyncRecordsByVaultAndProfile,
   insertSyncPlanRecordByVault,
@@ -38,14 +39,24 @@ import {
   roughSizeOfObject,
   unixTimeToStr,
 } from "../../src/misc";
+import { isDotSegmentTargetedByAllowList } from "../../src/obsFolderLister";
+import {
+  getInvalidOneDrivePathReason,
+  getInvalidWindowsOrAndroidLocalPathReason,
+} from "../../src/pathAndNetworkUtils";
 import type { Profiler } from "../../src/profiler";
 import { checkProRunnableAndFixInplace } from "./account";
 import { isMergable, mergeFile, tryDuplicateFile } from "./conflictLogic";
 import {
+  clearAllFileContentHistoryByVaultAndProfile,
   clearFileContentHistoryByVaultAndProfile,
   getFileContentHistoryByVaultAndProfile,
   upsertFileContentHistoryByVaultAndProfile,
 } from "./localdb";
+
+const plansRequiringStalePrevSyncReset = new WeakSet<
+  Record<string, MixedEntity>
+>();
 
 const copyEntityAndFixTimeFormat = (
   src: Entity,
@@ -225,15 +236,35 @@ export const checkIsSkipItemOrNotByName = (
     }
   }
 
-  if (isSpecialFolderNameToSkip(key, [])) {
+  const hasSpecialSegment =
+    isSpecialFolderNameToSkip(key, []) ||
+    getFolderLevels(key, false).some((lvl) =>
+      isSpecialFolderNameToSkip(lvl, [])
+    );
+  if (
+    hasSpecialSegment ||
+    key === ".trash" ||
+    key === ".trash/" ||
+    key.startsWith(".trash/")
+  ) {
     // some special dirs and files are always skipped
     if (intrinsicIsIgnored === undefined) {
       intrinsicIsIgnored = true;
     }
   }
 
+  const dotSegments = key
+    .split("/")
+    .filter((seg) => seg.startsWith(".") && seg !== "." && seg !== "..");
+  const isAllowedDotPath =
+    enableAllowMode &&
+    dotSegments.length > 0 &&
+    dotSegments.every((seg) =>
+      isDotSegmentTargetedByAllowList(seg, onlyAllowPaths)
+    );
+
   const checkIsHidden =
-    isHiddenPath(key, true, false) ||
+    (!isAllowedDotPath && isHiddenPath(key, true, false)) ||
     (!syncUnderscoreItems && isHiddenPath(key, false, true)) ||
     key === "/" ||
     key === DEFAULT_FILE_NAME_FOR_METADATAONREMOTE ||
@@ -414,18 +445,46 @@ const ensembleMixedEnties = async (
   profiler?.insert("ensembleMixedEnties: finish remote");
   profiler?.insertSize("sizeof finalMappings", finalMappings);
 
-  if (
+  let localMaySkipCountAndNotConfig = 0;
+  for (const local of localEntityList) {
+    const key = local.key!;
+    if (!(key in skipOrNotResults)) {
+      const skipOrNot = checkIsSkipItemOrNotByName(
+        key,
+        syncConfigDir,
+        syncBookmarks,
+        syncUnderscoreItems,
+        configDir,
+        ignorePaths,
+        onlyAllowPaths
+      );
+      skipOrNotResults[key] = skipOrNot;
+    }
+    if (skipOrNotResults[key].finalIsIgnored && !key.startsWith(configDir)) {
+      localMaySkipCountAndNotConfig += 1;
+    }
+  }
+
+  const remoteNonConfigSyncableCount =
     Object.keys(finalMappings).filter((k) => !k.startsWith(configDir)).length -
-      remoteMaySkipCountAndNotConfig ===
-      0 ||
-    localEntityList.filter((e) => !e.key?.startsWith(configDir)).length === 0
+    remoteMaySkipCountAndNotConfig;
+  const localNonConfigSyncableCount =
+    localEntityList.filter((e) => !e.key?.startsWith(configDir)).length -
+    localMaySkipCountAndNotConfig;
+
+  if (
+    remoteNonConfigSyncableCount <= 0 ||
+    localNonConfigSyncableCount <= 0
   ) {
     // Special checking:
     // if one side is totally empty,
-    // usually that's a hard rest.
-    // So we need to ignore everything of prevSyncEntityList to avoid deletions!
-    // TODO: acutally erase everything of prevSyncEntityList?
-    // TODO: local should also go through a checkIsSkipItemOrNotByName checking beforehand
+    // usually that's a hard reset (or switching to an empty remote bucket / wiped local vault).
+    // Ignore stale prevSyncEntityList in memory AND mark the plan so doActualSync purges stale
+    // prevSync rows before transferring—preventing partial initial sync failures (#960) from
+    // reviving stale prevSync records and deleting the remaining unsynced 80% of files!
+    if (prevSyncEntityList.length > 0) {
+      plansRequiringStalePrevSyncReset.add(finalMappings);
+    }
   } else {
     // normally go through the prevSyncEntityList
     for (const prevSync of prevSyncEntityList) {
@@ -551,7 +610,8 @@ const getSyncPlanInplace = async (
   profiler: Profiler | undefined,
   settings: RemotelySavePluginSettings,
   triggerSource: SyncTriggerSourceType,
-  configDir: string
+  configDir: string,
+  restrictLocalInvalidPathChars = false
 ) => {
   profiler?.addIndent();
   profiler?.insert("getSyncPlanInplace: enter");
@@ -563,6 +623,13 @@ const getSyncPlanInplace = async (
   profiler?.insertSize("sizeof sortedKeys", sortedKeys);
 
   const keptFolder = new Set<string>();
+  const howToCleanEmptyFolder: EmptyFolderCleanType =
+    settings.howToCleanEmptyFolder ?? "clean_both";
+  const checkOneDrivePlainNames =
+    (settings.serviceType === "onedrive" ||
+      settings.serviceType === "onedrivefull") &&
+    (settings.password ?? "") === "";
+  const skippedInvalidPaths: Array<{ key: string; reason: string }> = [];
 
   for (let i = 0; i < sortedKeys.length; ++i) {
     if (i % 100 === 0) {
@@ -626,11 +693,25 @@ const getSyncPlanInplace = async (
         keptFolder.delete(key); // no need to save it in the Set later
       } else {
         if (local !== undefined && remote !== undefined) {
-          // both exist, do nothing
-          mixedEntry.decisionBranch = 121;
-          mixedEntry.decision = "folder_existed_both_then_do_nothing";
-          mixedEntry.change = false;
-          keptFolder.add(getParentFolder(key));
+          if (
+            howToCleanEmptyFolder === "clean_both" &&
+            key !== `${configDir}/` &&
+            (syncDirection === "bidirectional" ||
+              syncDirection === "incremental_push_and_delete_only" ||
+              syncDirection === "incremental_pull_and_delete_only")
+          ) {
+            // Folder has zero kept files/subfolders on either side (#1209):
+            // clean up on both local and remote without marking parent as kept so empty ancestors cascade cleanly.
+            mixedEntry.decisionBranch = 141;
+            mixedEntry.decision = "folder_to_be_deleted_on_both";
+            mixedEntry.change = true;
+          } else {
+            // howToCleanEmptyFolder === "skip" or non-deleting unidirectional mode
+            mixedEntry.decisionBranch = 121;
+            mixedEntry.decision = "folder_existed_both_then_do_nothing";
+            mixedEntry.change = false;
+            keptFolder.add(getParentFolder(key));
+          }
         } else if (local !== undefined && remote === undefined) {
           if (prevSync !== undefined) {
             // then the folder is deleted on remote
@@ -864,7 +945,38 @@ const getSyncPlanInplace = async (
                   (conflictAction === "smart_conflict" &&
                     key.startsWith(`${configDir}/`))
                 ) {
-                  if (
+                  // Protect non-empty notes from being overwritten on initial/unpaired sync by a
+                  // freshly auto-created 0-byte empty file (e.g. Obsidian Daily Notes startup autorun, #1063).
+                  const isConfigEntry = key.startsWith(`${configDir}/`);
+                  const localIsPlainEmpty =
+                    !isConfigEntry &&
+                    (local.size === 0 || local.sizeRaw === 0);
+                  const remoteHasNonEmptyBody =
+                    remote.size !== undefined
+                      ? remote.size > 0
+                      : (remote.sizeEnc ?? remote.sizeRaw ?? 0) >
+                        (local.sizeEnc ?? 0);
+                  const remoteIsPlainEmpty =
+                    !isConfigEntry &&
+                    (remote.size !== undefined
+                      ? remote.size === 0
+                      : local.size === 0 &&
+                        remote.sizeEnc !== undefined &&
+                        remote.sizeEnc === local.sizeEnc);
+                  const localHasNonEmptyBody =
+                    (local.size ?? local.sizeRaw ?? 0) > 0;
+
+                  if (localIsPlainEmpty && remoteHasNonEmptyBody) {
+                    mixedEntry.decisionBranch = 12;
+                    mixedEntry.decision = "conflict_created_then_keep_remote";
+                    mixedEntry.change = true;
+                    keptFolder.add(getParentFolder(key));
+                  } else if (remoteIsPlainEmpty && localHasNonEmptyBody) {
+                    mixedEntry.decisionBranch = 11;
+                    mixedEntry.decision = "conflict_created_then_keep_local";
+                    mixedEntry.change = true;
+                    keptFolder.add(getParentFolder(key));
+                  } else if (
                     (local.mtimeCli ?? local.mtimeSvr ?? 0) >=
                     (remote.mtimeCli ?? remote.mtimeSvr ?? 0)
                   ) {
@@ -1192,6 +1304,62 @@ const getSyncPlanInplace = async (
         );
       }
     }
+
+    // Pre-check and gracefully skip filenames unsupported by the destination (#1091 OneDrive upload,
+    // #1217 Windows/Android local download) without aborting sync or writing prevSync.
+    if (checkOneDrivePlainNames && mixedEntry.decision !== undefined) {
+      const pushesToRemote =
+        mixedEntry.decision === "local_is_created_then_push" ||
+        mixedEntry.decision === "local_is_modified_then_push" ||
+        mixedEntry.decision === "conflict_created_then_keep_local" ||
+        mixedEntry.decision === "conflict_modified_then_keep_local" ||
+        mixedEntry.decision === "conflict_created_then_smart_conflict" ||
+        mixedEntry.decision === "conflict_modified_then_smart_conflict" ||
+        mixedEntry.decision ===
+          "folder_existed_local_then_also_create_remote" ||
+        mixedEntry.decision === "folder_to_be_created";
+      if (pushesToRemote) {
+        const reason = getInvalidOneDrivePathReason(key);
+        if (reason !== null) {
+          console.warn(
+            `Skipping OneDrive upload for "${key}": ${reason} (#1091)`
+          );
+          mixedEntry.decision = key.endsWith("/")
+            ? "folder_to_skip"
+            : "conflict_created_then_do_nothing";
+          mixedEntry.change = false;
+          keptFolder.add(getParentFolder(key));
+          skippedInvalidPaths.push({ key, reason });
+        }
+      }
+    }
+
+    if (restrictLocalInvalidPathChars && mixedEntry.decision !== undefined) {
+      const pullsToLocal =
+        mixedEntry.decision === "remote_is_created_then_pull" ||
+        mixedEntry.decision === "remote_is_modified_then_pull" ||
+        mixedEntry.decision === "conflict_created_then_keep_remote" ||
+        mixedEntry.decision === "conflict_modified_then_keep_remote" ||
+        mixedEntry.decision === "conflict_created_then_smart_conflict" ||
+        mixedEntry.decision === "conflict_modified_then_smart_conflict" ||
+        mixedEntry.decision ===
+          "folder_existed_remote_then_also_create_local" ||
+        mixedEntry.decision === "folder_to_be_created";
+      if (pullsToLocal) {
+        const reason = getInvalidWindowsOrAndroidLocalPathReason(key);
+        if (reason !== null) {
+          console.warn(
+            `Skipping local download for "${key}": ${reason} (#1217)`
+          );
+          mixedEntry.decision = key.endsWith("/")
+            ? "folder_to_skip"
+            : "conflict_created_then_do_nothing";
+          mixedEntry.change = false;
+          keptFolder.add(getParentFolder(key));
+          skippedInvalidPaths.push({ key, reason });
+        }
+      }
+    }
   }
 
   profiler?.insert("getSyncPlanInplace: finish looping");
@@ -1228,6 +1396,10 @@ const getSyncPlanInplace = async (
       syncDirection: syncDirection,
       triggerSource: triggerSource,
       sizeof: sizeofmixedEntityMappings,
+      ...(plansRequiringStalePrevSyncReset.has(mixedEntityMappings)
+        ? { resetStalePrevSync: true }
+        : {}),
+      ...(skippedInvalidPaths.length > 0 ? { skippedInvalidPaths } : {}),
     },
   };
 
@@ -1536,6 +1708,12 @@ const dispatchOperationToActualV3 = async (
       fsLocal,
       fsEncrypt
     );
+    if (entity.synthesizedFile === true) {
+      // Backend intentionally skipped uploading an empty 0-byte file (e.g. OneDrive emptyFile="skip", #989).
+      // Never persist a synthesized un-uploaded entity into prevSyncRecordsTbl, otherwise the next sync
+      // sees (local exists, prevSync exists, remote missing) and deletes the user's local note!
+      return;
+    }
     // TODO: abstract away the dirty hack
     fullfillMTimeOfRemoteEntityInplace(entity, mtimeCli);
     // console.debug(`after fullfill, entity=${JSON.stringify(entity,null,2)}`)
@@ -1847,6 +2025,9 @@ export const doActualSync = async (
     ) {
       // special treatment for 100%
       // let it pass, we do nothing here
+    } else if (protectModifyPercentage > 0 && realModifyDeleteCount <= 1) {
+      // Editing or deleting at most 1 single file in a tiny 1-2 file vault (#945)
+      // is never a mass-deletion accident unless protectModifyPercentage is explicitly 0%.
     } else if (
       realModifyDeleteCount * 100 >=
       allFilesCount * protectModifyPercentage
@@ -1861,6 +2042,18 @@ export const doActualSync = async (
       profiler?.removeIndent();
       throw Error(errorStr);
     }
+  }
+
+  if (
+    plansRequiringStalePrevSyncReset.has(mixedEntityMappings) ||
+    mixedEntityMappings["/$@meta"]?.sideNotes?.resetStalePrevSync === true
+  ) {
+    await clearAllPrevSyncRecordByVaultAndProfile(db, vaultRandomID, profileID);
+    await clearAllFileContentHistoryByVaultAndProfile(
+      db,
+      vaultRandomID,
+      profileID
+    );
   }
 
   const nested = [
@@ -2117,7 +2310,9 @@ export async function syncer(
       profiler,
       settings,
       triggerSource,
-      configDir
+      configDir,
+      (fsLocal as { restrictInvalidPathChars?: boolean })
+        .restrictInvalidPathChars === true
     );
     console.debug(`mixedEntityMappings:`);
     console.debug(mixedEntityMappings); // for debugging

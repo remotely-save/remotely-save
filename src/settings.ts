@@ -70,7 +70,10 @@ import {
   markRemotelySaveModal,
   stringToFragment,
 } from "./misc";
+import { isDailyNotesAutorunEnabled } from "./pathAndNetworkUtils";
 import { DEFAULT_PROFILER_CONFIG } from "./profiler";
+
+export { isDailyNotesAutorunEnabled };
 
 class PasswordModal extends Modal {
   plugin: RemotelySavePlugin;
@@ -2480,6 +2483,27 @@ export function renderRemotelySaveSettingTab(
           });
       });
 
+    const DAILY_NOTES_KEEP_NEWER_WARNING =
+      "\n⚠️ Warning: Core plugin 'Daily Notes → Open daily note on startup' is enabled. Creating a daily note on startup before sync completes can overwrite remote notes under 'Keep newer'. Consider switching to 'Smart Conflict (PRO, currently free)' or disabling 'Open daily note on startup'.";
+
+    const updateConflictActionDesc = async () => {
+      let desc = t("settings_conflictaction_desc");
+      const mode = this.plugin.settings.conflictAction ?? "keep_newer";
+      if (mode === "smart_conflict") {
+        desc += t("settings_conflictaction_smart_conflict_desc");
+      } else if (mode === "keep_newer") {
+        if (
+          await isDailyNotesAutorunEnabled(
+            this.app.vault,
+            this.app.vault.configDir
+          )
+        ) {
+          desc += DAILY_NOTES_KEEP_NEWER_WARNING;
+        }
+      }
+      conflictActionSetting.setDesc(stringToFragment(desc));
+    };
+
     let conflictActionSettingOrigDesc = t("settings_conflictaction_desc");
     if (
       (this.plugin.settings.conflictAction ?? "keep_newer") === "smart_conflict"
@@ -2491,6 +2515,7 @@ export function renderRemotelySaveSettingTab(
     const conflictActionSetting = new Setting(advDiv)
       .setName(t("settings_conflictaction"))
       .setDesc(stringToFragment(conflictActionSettingOrigDesc));
+    void updateConflictActionDesc();
     conflictActionSetting.addDropdown((dropdown) => {
       dropdown
         .addOption("keep_newer", t("settings_conflictaction_keep_newer"))
@@ -2503,21 +2528,24 @@ export function renderRemotelySaveSettingTab(
         .onChange(async (val) => {
           this.plugin.settings.conflictAction = val as ConflictActionType;
           await this.plugin.saveSettings();
-
-          conflictActionSettingOrigDesc = t("settings_conflictaction_desc");
-          if (
-            (this.plugin.settings.conflictAction ?? "keep_newer") ===
-            "smart_conflict"
-          ) {
-            conflictActionSettingOrigDesc += t(
-              "settings_conflictaction_smart_conflict_desc"
-            );
-          }
-          conflictActionSetting.setDesc(
-            stringToFragment(conflictActionSettingOrigDesc)
-          );
+          await updateConflictActionDesc();
         });
     });
+
+    new Setting(advDiv)
+      .setName(t("settings_cleanemptyfolder"))
+      .setDesc(t("settings_cleanemptyfolder_desc"))
+      .addDropdown((dropdown) => {
+        dropdown
+          .addOption("clean_both", t("settings_cleanemptyfolder_clean_both"))
+          .addOption("skip", t("settings_cleanemptyfolder_skip"))
+          .setValue(this.plugin.settings.howToCleanEmptyFolder ?? "clean_both")
+          .onChange(async (val) => {
+            this.plugin.settings.howToCleanEmptyFolder =
+              val as EmptyFolderCleanType;
+            await this.plugin.saveSettings();
+          });
+      });
 
     generateClearDupFilesSettingsPart(advDiv, t, this.app, this.plugin);
 

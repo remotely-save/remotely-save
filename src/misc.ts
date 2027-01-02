@@ -1054,6 +1054,22 @@ export const checkValidName = (x: string) => {
   };
 };
 
+import {
+  getInvalidOneDrivePathReason,
+  getInvalidWindowsOrAndroidLocalPathReason,
+  isDailyNotesAutorunEnabled,
+  isRetryableTransientNetworkError,
+  isValidHttpHeaderName,
+} from "./pathAndNetworkUtils";
+
+export {
+  getInvalidOneDrivePathReason,
+  getInvalidWindowsOrAndroidLocalPathReason,
+  isDailyNotesAutorunEnabled,
+  isRetryableTransientNetworkError,
+  isValidHttpHeaderName,
+};
+
 export async function withRetryOnStatusCodes<T>(
   fn: () => Promise<T>,
   retryableStatuses: readonly number[],
@@ -1061,7 +1077,8 @@ export async function withRetryOnStatusCodes<T>(
   initialDelayMs = 1000,
   maxDelayMs = 30000,
   sleep: (ms: number) => Promise<void> = (ms) =>
-    new Promise((resolve) => setTimeout(resolve, ms))
+    new Promise((resolve) => setTimeout(resolve, ms)),
+  retryTransientNetworkErrors = false
 ): Promise<T> {
   let attemptDelay = initialDelayMs;
   let remaining = retries;
@@ -1081,6 +1098,20 @@ export async function withRetryOnStatusCodes<T>(
       ) {
         console.warn(
           `Transient HTTP ${status} encountered, retrying in ${attemptDelay}ms...`
+        );
+        await sleep(attemptDelay);
+        remaining -= 1;
+        attemptDelay = Math.min(attemptDelay * 2, maxDelayMs);
+        continue;
+      }
+      if (
+        retryTransientNetworkErrors &&
+        status === undefined &&
+        remaining > 0 &&
+        isRetryableTransientNetworkError(error)
+      ) {
+        console.warn(
+          `Transient network error encountered (${error instanceof Error ? error.message : String(error)}), retrying in ${attemptDelay}ms...`
         );
         await sleep(attemptDelay);
         remaining -= 1;

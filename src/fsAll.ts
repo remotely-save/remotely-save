@@ -148,8 +148,28 @@ export abstract class FakeFs {
       // await delay(3000);
 
       console.info(`check connect: delete folder`);
-      await this.rm(folderName);
-      // await delay(3000);
+      try {
+        await this.rm(folderName);
+      } catch (folderCleanupErr) {
+        const status =
+          typeof folderCleanupErr === "object" && folderCleanupErr !== null
+            ? ((folderCleanupErr as { status?: unknown }).status ??
+              (
+                folderCleanupErr as {
+                  response?: { status?: unknown };
+                }
+              ).response?.status)
+            : undefined;
+        if (status === 403 || status === 405) {
+          // Providers such as TransIP STACK WebDAV (#1119) allow MKCOL + file PUT/GET/DELETE
+          // while rejecting collection DELETE on temporary folders with 403/405.
+          console.warn(
+            `check connect: server returned HTTP ${status} while cleaning up empty test folder ${folderName}; continuing because file create/overwrite/download/delete all succeeded.`
+          );
+        } else {
+          throw folderCleanupErr;
+        }
+      }
 
       return true;
     } catch (err) {

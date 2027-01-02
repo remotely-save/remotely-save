@@ -220,9 +220,16 @@ export const normalizeVaultBasePath = (rawVaultBasePath: string): string => {
   return p;
 };
 
+export interface LocalFileFingerprintEntry {
+  key: string;
+  size: number;
+}
+
 export interface PrepareDBsOptions {
   rawVaultBasePath?: string;
   vaultRandomIDFromLocalStorage?: string;
+  vaultRandomIDFromMarkerFile?: string;
+  localFilesFingerprint?: readonly LocalFileFingerprintEntry[];
 }
 
 interface HistoricalVaultIdCandidate {
@@ -471,6 +478,46 @@ export const resolveAndPersistVaultRandomID = async (
     }
   }
 
+  // 3b. Fallback to non-synced local plugin marker file (.vault-id) if known in this device's DB (#945)
+  const markerId =
+    typeof options?.vaultRandomIDFromMarkerFile === "string"
+      ? options.vaultRandomIDFromMarkerFile.trim()
+      : "";
+  if (vaultRandomID === "" && markerId !== "") {
+    const knownMappedPath = await db.vaultRandomIDMappingTbl.getItem(
+      `id2path\t${markerId}`
+    );
+    const hasRecordsForMarker =
+      knownMappedPath !== null ||
+      ((await db.prevSyncRecordsTbl.keys()) ?? []).some((k) =>
+        k.startsWith(`${markerId}\t`)
+      );
+    if (hasRecordsForMarker) {
+      vaultRandomID = nanoid();
+      await clonePrevSyncStateToNewVaultID(db, markerId, vaultRandomID);
+    }
+  }
+
+  // 3c. Heuristic prevSync fingerprint recovery for external desktop folder rename/move (#945):
+  // When a vault with >= 3 files is renamed outside Obsidian (resetting path & Obsidian localStorage),
+  // match its (NFC key, byte size) fingerprint against historical prevSync records on THIS machine
+  // and clone the matched baseline into a fresh vaultRandomID (safe even if the user copied the folder).
+  if (
+    vaultRandomID === "" &&
+    vaultRandomIDFromOldConfigFile === "" &&
+    Array.isArray(options?.localFilesFingerprint) &&
+    options.localFilesFingerprint.length >= 3
+  ) {
+    const matchedDonorId = await findMatchingHistoricalVaultByFingerprint(
+      db,
+      options.localFilesFingerprint
+    );
+    if (matchedDonorId !== null) {
+      vaultRandomID = nanoid();
+      await clonePrevSyncStateToNewVaultID(db, matchedDonorId, vaultRandomID);
+    }
+  }
+
   // 4. Legacy data.json migration or brand-new nanoid()
   if (vaultRandomID === "") {
     if (vaultRandomIDFromOldConfigFile !== "") {
@@ -495,6 +542,119 @@ export const resolveAndPersistVaultRandomID = async (
   );
 
   return vaultRandomID;
+};
+
+const clonePrevSyncStateToNewVaultID = async (
+  db: InternalDBs,
+  sourceVaultId: string,
+  targetVaultId: string
+): Promise<void> => {
+  if (sourceVaultId === targetVaultId) {
+    return;
+  }
+  const srcPrefix = `${sourceVaultId}\t`;
+  const prevEntries: Array<{ suffix: string; val: unknown }> = [];
+  await db.prevSyncRecordsTbl.iterate((value, key) => {
+    if (key.startsWith(srcPrefix) && value !== null && value !== undefined) {
+      prevEntries.push({ suffix: key.slice(srcPrefix.length), val: value });
+    }
+  });
+  for (const item of prevEntries) {
+    await db.prevSyncRecordsTbl.setItem(
+      `${targetVaultId}\t${item.suffix}`,
+      item.val
+    );
+  }
+
+  const histEntries: Array<{ suffix: string; val: unknown }> = [];
+  await db.fileContentHistoryTbl.iterate((value, key) => {
+    if (key.startsWith(srcPrefix) && value !== null && value !== undefined) {
+      histEntries.push({ suffix: key.slice(srcPrefix.length), val: value });
+    }
+  });
+  for (const item of histEntries) {
+    await db.fileContentHistoryTbl.setItem(
+      `${targetVaultId}\t${item.suffix}`,
+      item.val
+    );
+  }
+};
+
+const findMatchingHistoricalVaultByFingerprint = async (
+  db: InternalDBs,
+  fingerprint: readonly LocalFileFingerprintEntry[]
+): Promise<string | null> => {
+  const localFileSizes = new Map<string, number>();
+  for (const entry of fingerprint) {
+    if (!entry.key || entry.key.endsWith("/")) {
+      continue;
+    }
+    localFileSizes.set(entry.key.normalize("NFC"), entry.size);
+  }
+  if (localFileSizes.size < 3) {
+    return null;
+  }
+
+  const statsByVaultAndProfile = new Map<
+    string,
+    { vaultId: string; totalFiles: number; matchedFiles: number }
+  >();
+
+  await db.prevSyncRecordsTbl.iterate((value, rawKey) => {
+    if (value === null || value === undefined) {
+      return;
+    }
+    const firstTab = rawKey.indexOf("\t");
+    if (firstTab <= 0) {
+      return;
+    }
+    const secondTab = rawKey.indexOf("\t", firstTab + 1);
+    if (secondTab <= firstTab + 1) {
+      return;
+    }
+    const candVaultId = rawKey.slice(0, firstTab);
+    const candProfileId = rawKey.slice(firstTab + 1, secondTab);
+    const entity = value as Entity;
+    const entityKey = (
+      entity.key ?? rawKey.slice(secondTab + 1)
+    ).normalize("NFC");
+    if (entityKey.endsWith("/")) {
+      return;
+    }
+
+    const bucketKey = `${candVaultId}\t${candProfileId}`;
+    let st = statsByVaultAndProfile.get(bucketKey);
+    if (!st) {
+      st = { vaultId: candVaultId, totalFiles: 0, matchedFiles: 0 };
+      statsByVaultAndProfile.set(bucketKey, st);
+    }
+    st.totalFiles += 1;
+    const localSize = localFileSizes.get(entityKey);
+    const prevPlainSize = entity.size ?? entity.sizeRaw;
+    if (localSize !== undefined && localSize === prevPlainSize) {
+      st.matchedFiles += 1;
+    }
+  });
+
+  let bestVaultId: string | null = null;
+  let bestMatchedCount = 0;
+  for (const st of statsByVaultAndProfile.values()) {
+    if (st.totalFiles < 3 || st.matchedFiles < 3) {
+      continue;
+    }
+    const prevCoverage = st.matchedFiles / st.totalFiles;
+    const localCoverage = st.matchedFiles / localFileSizes.size;
+    if (
+      prevCoverage >= 0.8 &&
+      localCoverage >= 0.5 &&
+      st.matchedFiles > bestMatchedCount
+    ) {
+      bestMatchedCount = st.matchedFiles;
+      bestVaultId = st.vaultId;
+    }
+  }
+
+  return bestVaultId;
 };
 
 export const prepareDBs = async (
@@ -658,6 +818,10 @@ export const clearAllSyncMetaMappingByVault = async (
   // }
 };
 
+const COMPACT_SYNC_PLAN_PRUNE_THRESHOLD = 2000;
+const COMPACT_SYNC_PLAN_MAX_FULL_CHANGED = 2000;
+const COMPACT_SYNC_PLAN_MAX_SUMMARY_CHANGED = 5000;
+
 export const insertSyncPlanRecordByVault = async (
   db: InternalDBs,
   syncPlan: SyncPlanType,
@@ -665,12 +829,63 @@ export const insertSyncPlanRecordByVault = async (
   remoteType: SUPPORTED_SERVICES_TYPE
 ) => {
   const now = Date.now();
+  const allEntries = Object.entries(syncPlan);
+  const nonMetaCount = allEntries.reduce(
+    (acc, [k]) => (k === "/$@meta" ? acc : acc + 1),
+    0
+  );
+
+  let planToSerialize: SyncPlanType = syncPlan;
+  if (nonMetaCount > COMPACT_SYNC_PLAN_PRUNE_THRESHOLD) {
+    const pruned: SyncPlanType = {};
+    let omittedUnchangedEntries = 0;
+    let keptChangedCount = 0;
+    let truncatedChangedEntries = 0;
+
+    for (const [k, val] of allEntries) {
+      if (k === "/$@meta") {
+        continue;
+      }
+      const isChanged = val.change === undefined || val.change === true;
+      if (!isChanged) {
+        omittedUnchangedEntries += 1;
+        continue;
+      }
+      keptChangedCount += 1;
+      if (keptChangedCount <= COMPACT_SYNC_PLAN_MAX_FULL_CHANGED) {
+        pruned[k] = val;
+      } else if (keptChangedCount <= COMPACT_SYNC_PLAN_MAX_SUMMARY_CHANGED) {
+        pruned[k] = {
+          key: val.key,
+          decision: val.decision,
+          decisionBranch: val.decisionBranch,
+          change: val.change,
+        };
+      } else {
+        truncatedChangedEntries += 1;
+      }
+    }
+
+    const origMeta = syncPlan["/$@meta"];
+    pruned["/$@meta"] = {
+      ...(origMeta ?? {}),
+      key: "/$@meta",
+      sideNotes: {
+        ...(origMeta?.sideNotes ?? {}),
+        totalPlanEntries: nonMetaCount,
+        omittedUnchangedEntries,
+        ...(truncatedChangedEntries > 0 ? { truncatedChangedEntries } : {}),
+      },
+    };
+    planToSerialize = pruned;
+  }
+
   const record = {
     ts: now,
     tsFmt: unixTimeToStr(now),
     vaultRandomID: vaultRandomID,
     remoteType: remoteType,
-    syncPlan: JSON.stringify(syncPlan /* directly stringify */, null, 2),
+    syncPlan: JSON.stringify(planToSerialize),
   } as SyncPlanRecord;
   await db.syncPlansTbl.setItem(`${vaultRandomID}\t${now}`, record);
 };
@@ -830,7 +1045,23 @@ export const clearAllPrevSyncRecordByVault = async (
   const keys = (await db.prevSyncRecordsTbl.keys()).filter((x) =>
     x.startsWith(`${vaultRandomID}\t`)
   );
-  await db.prevSyncRecordsTbl.removeItems(keys);
+  if (keys.length > 0) {
+    await db.prevSyncRecordsTbl.removeItems(keys);
+  }
+};
+
+export const clearAllPrevSyncRecordByVaultAndProfile = async (
+  db: InternalDBs,
+  vaultRandomID: string,
+  profileID: string
+) => {
+  const prefix = `${vaultRandomID}\t${profileID}\t`;
+  const keys = ((await db.prevSyncRecordsTbl.keys()) ?? []).filter((x) =>
+    x.startsWith(prefix)
+  );
+  if (keys.length > 0) {
+    await db.prevSyncRecordsTbl.removeItems(keys);
+  }
 };
 
 export const clearAllLoggerOutputRecords = async (db: InternalDBs) => {

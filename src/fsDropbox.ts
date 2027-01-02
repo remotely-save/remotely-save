@@ -173,6 +173,56 @@ interface ErrSubType {
   };
 }
 
+const isDropboxPathNotFoundError = (err: unknown): boolean => {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const e = err as {
+    status?: unknown;
+    error?: {
+      error_summary?: unknown;
+      error?: {
+        ".tag"?: unknown;
+        path_lookup?: { ".tag"?: unknown };
+      };
+    };
+  };
+  if (e.status !== 409) {
+    return false;
+  }
+  const summary =
+    typeof e.error?.error_summary === "string" ? e.error.error_summary : "";
+  if (summary.startsWith("path_lookup/not_found")) {
+    return true;
+  }
+  return (
+    e.error?.error?.[".tag"] === "path_lookup" &&
+    e.error?.error?.path_lookup?.[".tag"] === "not_found"
+  );
+};
+
+const isDropboxTooManyWriteOperationsError = (err: unknown): boolean => {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const e = err as {
+    status?: unknown;
+    error?: {
+      error_summary?: unknown;
+      error?: { ".tag"?: unknown };
+    };
+  };
+  if (e.status !== 409) {
+    return false;
+  }
+  const summary =
+    typeof e.error?.error_summary === "string" ? e.error.error_summary : "";
+  return (
+    summary.startsWith("too_many_write_operations") ||
+    e.error?.error?.[".tag"] === "too_many_write_operations"
+  );
+};
+
 async function retryReq<T>(
   reqFunc: () => Promise<DropboxResponse<T>>,
   extraHint = ""
@@ -194,8 +244,9 @@ async function retryReq<T>(
         // then the err is not DropboxResponseError
         throw err;
       }
-      if (err.status !== 429) {
-        // then the err is not "too many requests", give up
+      const isTooManyWriteOps = isDropboxTooManyWriteOperationsError(err);
+      if (err.status !== 429 && !isTooManyWriteOps) {
+        // then the err is not "too many requests / write operations", give up
         throw err;
       }
 
@@ -204,15 +255,15 @@ async function retryReq<T>(
         throw new Error(
           `${
             extraHint === "" ? "" : extraHint + ": "
-          }"429 too many requests", after retrying for ${
+          }"${err.status} too many requests/write_operations", after retrying for ${
             idx + 1
           } times still failed.`
         );
       }
 
-      const headers = headersToRecord(err.headers);
+      const headers = err.headers ? headersToRecord(err.headers) : {};
       const svrSec =
-        err.error.error.retry_after ||
+        err.error?.error?.retry_after ||
         Number.parseInt(headers["retry-after"] || "1") ||
         1;
       const fallbackSec = waitSeconds[idx];
@@ -977,19 +1028,15 @@ export class FakeFsDropbox extends FakeFs {
     const remoteFileName1 = getDropboxPath(key1, this.remoteBaseDir);
     const remoteFileName2 = getDropboxPath(key2, this.remoteBaseDir);
     await this._init();
-    try {
-      await retryReq(
-        () =>
-          this.dropbox.filesMoveV2({
-            from_path: remoteFileName1,
-            to_path: remoteFileName2,
-          }),
-        `${key1}=>${key2}` // just a hint here
-      );
-    } catch (err) {
-      console.error("some error while moving");
-      console.error(err);
-    }
+    await retryReq(
+      () =>
+        this.dropbox.filesMoveV2({
+          from_path: remoteFileName1,
+          to_path: remoteFileName2,
+        }),
+      `${key1}=>${key2}` // just a hint here
+    );
+    this.foldersCreatedBefore?.delete(remoteFileName1);
   }
 
   async rm(key: string): Promise<void> {
@@ -1007,9 +1054,13 @@ export class FakeFsDropbox extends FakeFs {
           }),
         key // just a hint here
       );
+      this.foldersCreatedBefore?.delete(remoteFileName);
     } catch (err) {
-      console.error("some error while deleting");
-      console.error(err);
+      if (isDropboxPathNotFoundError(err)) {
+        this.foldersCreatedBefore?.delete(remoteFileName);
+        return;
+      }
+      throw err;
     }
   }
 

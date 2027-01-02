@@ -85,5 +85,21 @@ export const clearAllFileContentHistoryByVault = async (
   const keys = (await db.fileContentHistoryTbl.keys()).filter((x) =>
     x.startsWith(`${vaultRandomID}\t`)
   );
-  await db.fileContentHistoryTbl.removeItems(keys);
+  if (keys.length > 0) {
+    await db.fileContentHistoryTbl.removeItems(keys);
+  }
+};
+
+export const clearAllFileContentHistoryByVaultAndProfile = async (
+  db: InternalDBs,
+  vaultRandomID: string,
+  profileID: string
+) => {
+  const prefix = `${vaultRandomID}\t${profileID}\t`;
+  const keys = ((await db.fileContentHistoryTbl.keys()) ?? []).filter((x) =>
+    x.startsWith(prefix)
+  );
+  if (keys.length > 0) {
+    await db.fileContentHistoryTbl.removeItems(keys);
+  }
 };

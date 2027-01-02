@@ -14,10 +14,10 @@ import type { InternalDBs } from "./localdb";
 import { mkdirpInVault } from "./misc";
 
 const getSubsetOfSyncPlan = (x: string, onlyChange: boolean) => {
-  if (!onlyChange) {
-    return x;
-  }
   const y: SyncPlanType = JSON.parse(x);
+  if (!onlyChange) {
+    return JSON.stringify(y, null, 2);
+  }
   const z: SyncPlanType = Object.fromEntries(
     Object.entries(y).filter(([key, val]) => {
       if (key === "/$@meta") {
