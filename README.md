@@ -70,6 +70,17 @@ Additionally, the plugin author may occasionally visit Obsidian official forum a
 
 ## Usage
 
+### Multi-Device Setup Overview (Desktop ↔ Mobile)
+
+Because mobile operating systems (iOS / iPadOS / Android) isolate each app's local storage sandbox, Obsidian Mobile cannot directly open a vault folder inside third-party cloud apps (such as the OneDrive, Dropbox, or Nextcloud mobile apps). Instead, **Remotely Save** connects each device's local Obsidian vault directly to your cloud storage:
+
+1. **First device (with your existing notes)**: Back up your vault, install & enable **Remotely Save**, connect your chosen cloud service, and run a manual sync to upload your vault.
+2. **Second device (e.g., Mobile or another PC)**: In Obsidian, **create a brand-new, completely empty local vault with the exact same vault name** (case-sensitive, unless overridden via *Change The Remote Base Directory*). Do **not** create any files or folders in it yet.
+3. **Per-vault plugin setup**: Because Obsidian isolates plugins per vault, open **Settings → Community plugins** in that new empty vault, install & enable **Remotely Save**, and connect the same cloud service (plus the same encryption password, if used).
+4. **Initial pull**: Trigger a manual sync—your vault files will download automatically, and bidirectional sync is ready. (By default, `.obsidian` configs/plugins are not synced unless you explicitly enable **Sync Config Dir** in Advanced Settings.)
+
+For a detailed walkthrough (using OneDrive as an example, adapted with thanks to [@Mayome](https://github.com/Mayome) from [Discussion #428](https://github.com/remotely-save/remotely-save/discussions/428)), see [Step-by-Step Multi-Device Setup (Desktop ↔ Mobile)](./docs/remote_services/onedrive/README.md#step-by-step-multi-device-setup-desktop--mobile).
+
 ### S3
 
 - Tutorials / Examples:
@@ -106,7 +117,7 @@ Additionally, the plugin author may occasionally visit Obsidian official forum a
 - If you decide to authorize this plugin to connect to OneDrive, please go to plugin's settings, and choose OneDrive then follow the instructions.
 - Password-based end-to-end encryption is also supported. But please be aware that **the vault name itself is not encrypted**.
 - If you want to sync the files across multiple devices, **your vault name should be the same** while using default settings.
-- You might also want to checkout [faq for OneDrive](./docs/remote_services/onedrive/README.md).
+- You might also want to check out the [step-by-step PC ↔ Mobile setup guide and FAQ for OneDrive](./docs/remote_services/onedrive/README.md).
 
 ### webdav
 
