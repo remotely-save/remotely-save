@@ -95,8 +95,6 @@ To eliminate out-of-memory crashes (OOM / iOS Jetsam) caused by `vault.adapter.r
 
 ## 5. Local Development, Testing & Build Verification
 
-> On a fresh clone, pull Git LFS test fixtures (`tests/static_assets/mona_lisa/*`) before running tests: `git lfs pull`.
-
 ```bash
 # 1. Run full unit tests + browser bundle AST/sandbox checks + cloud/large-file/RClone chunked integration tests (Node 26 LTS)
 npm test
