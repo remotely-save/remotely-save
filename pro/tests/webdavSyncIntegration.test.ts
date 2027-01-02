@@ -461,7 +461,9 @@ describe("WebDAV: End-to-End Sync (Fallback Failover, 429 Retry, Nextcloud NFC/N
             }</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
           })
           .join("");
-        res.writeHead(207, { "Content-Type": "application/xml; charset=utf-8" });
+        res.writeHead(207, {
+          "Content-Type": "application/xml; charset=utf-8",
+        });
         res.end(
           `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${xmlItems}</d:multistatus>`
         );
@@ -720,13 +722,7 @@ describe("WebDAV: End-to-End Sync (Fallback Failover, 429 Retry, Nextcloud NFC/N
       assert.ifError(errB1);
       assert.equal(
         fs.readFileSync(
-          path.join(
-            tmpClientB,
-            ".obsidian",
-            "themes",
-            ROSE_NFC,
-            "theme.css"
-          ),
+          path.join(tmpClientB, ".obsidian", "themes", ROSE_NFC, "theme.css"),
           "utf8"
         ),
         "/* Rosé Pine Moon CSS */"
@@ -1042,6 +1038,417 @@ describe("WebDAV: End-to-End Sync (Fallback Failover, 429 Retry, Nextcloud NFC/N
         fs.rmSync(tmpB, { recursive: true, force: true });
         await srv.close();
       }
+    }
+  });
+
+  it("syncs only .obsidian/snippets (including nested directories and deletions) across Desktop and iPad vaults on strict WebDAV without leaking plugins or app.json (#1022)", async () => {
+    // Strict RFC 4918 WebDAV server enforcing parent directory existence (409 Conflict if missing)
+    const nodes = new Map<
+      string,
+      { isDir: boolean; body: Buffer; mtimeMs: number }
+    >([["/", { isDir: true, body: Buffer.alloc(0), mtimeMs: 1770000000000 }]]);
+    let conflict409Count = 0;
+
+    const normDavPath = (u: string) => {
+      const clean = decodeURIComponent(u.split("?")[0]).replace(/\/+$/, "");
+      return clean === "" ? "/" : clean;
+    };
+    const parentDavPath = (p: string) => {
+      if (p === "/") return "/";
+      const idx = p.lastIndexOf("/");
+      return idx <= 0 ? "/" : p.slice(0, idx);
+    };
+
+    const srv = await listenRandomPort(async (req, res) => {
+      const method = (req.method || "GET").toUpperCase();
+      const p = normDavPath(req.url || "/");
+      const body = await readReqBody(req);
+
+      if (method === "OPTIONS") {
+        res.writeHead(200, {
+          DAV: "1, 2",
+          Allow: "OPTIONS, PROPFIND, MKCOL, GET, HEAD, PUT, DELETE",
+        });
+        res.end();
+        return;
+      }
+
+      if (method === "PROPFIND") {
+        const entry = nodes.get(p);
+        if (!entry) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const depth = String(req.headers.depth ?? "1");
+        const items: [
+          string,
+          { isDir: boolean; body: Buffer; mtimeMs: number },
+        ][] = [[p, entry]];
+        if (entry.isDir && depth !== "0") {
+          for (const [k, v] of nodes.entries()) {
+            if (k !== p && parentDavPath(k) === p) {
+              items.push([k, v]);
+            }
+          }
+        }
+        const xmlResponses = items
+          .map(([k, v]) => {
+            const href =
+              k === "/"
+                ? "/"
+                : `${k
+                    .split("/")
+                    .map((seg) => encodeURIComponent(seg))
+                    .join("/")}${v.isDir ? "/" : ""}`;
+            const rt = v.isDir ? "<d:collection/>" : "";
+            const len = v.isDir
+              ? ""
+              : `<d:getcontentlength>${v.body.byteLength}</d:getcontentlength>`;
+            return `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:resourcetype>${rt}</d:resourcetype>${len}<d:getlastmodified>${new Date(
+              v.mtimeMs
+            ).toUTCString()}</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+          })
+          .join("");
+        res.writeHead(207, {
+          "Content-Type": "application/xml; charset=utf-8",
+        });
+        res.end(
+          `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${xmlResponses}</d:multistatus>`
+        );
+        return;
+      }
+
+      if (method === "MKCOL") {
+        const parent = nodes.get(parentDavPath(p));
+        if (!parent || !parent.isDir) {
+          conflict409Count += 1;
+          res.writeHead(409);
+          res.end("Missing parent collection");
+          return;
+        }
+        if (nodes.has(p)) {
+          res.writeHead(405);
+          res.end();
+          return;
+        }
+        nodes.set(p, {
+          isDir: true,
+          body: Buffer.alloc(0),
+          mtimeMs: Date.now(),
+        });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+
+      if (method === "PUT") {
+        const parent = nodes.get(parentDavPath(p));
+        if (!parent || !parent.isDir) {
+          conflict409Count += 1;
+          res.writeHead(409);
+          res.end("Missing parent collection");
+          return;
+        }
+        const existed = nodes.has(p);
+        nodes.set(p, { isDir: false, body, mtimeMs: Date.now() });
+        res.writeHead(existed ? 204 : 201);
+        res.end();
+        return;
+      }
+
+      if (method === "GET" || method === "HEAD") {
+        const entry = nodes.get(p);
+        if (!entry || entry.isDir) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(entry.body.byteLength),
+          "Last-Modified": new Date(entry.mtimeMs).toUTCString(),
+        });
+        res.end(method === "HEAD" ? undefined : entry.body);
+        return;
+      }
+
+      if (method === "DELETE") {
+        if (!nodes.has(p)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        for (const k of [...nodes.keys()]) {
+          if (k === p || k.startsWith(`${p}/`)) {
+            nodes.delete(k);
+          }
+        }
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      res.writeHead(405);
+      res.end();
+    });
+
+    const tmpDesktop = fs.mkdtempSync(path.join(os.tmpdir(), "rs-1022-desk-"));
+    const tmpIpad = fs.mkdtempSync(path.join(os.tmpdir(), "rs-1022-ipad-"));
+    try {
+      const desktopVault = createDiskBackedObsidianVault(
+        tmpDesktop,
+        "SnippetsVault"
+      );
+      const ipadVault = createDiskBackedObsidianVault(tmpIpad, "SnippetsVault");
+      const dbDesktop = createInMemoryInternalDBs();
+      const dbIpad = createInMemoryInternalDBs();
+
+      const davConf: WebdavConfig = {
+        ...structuredClone(DEFAULT_WEBDAV_CONFIG),
+        address: srv.origin,
+        username: "u",
+        password: "p",
+        depth: "manual_1",
+        manualRecursive: true,
+        remoteBaseDir: "SnippetsVault",
+      };
+      const snippetsOnlySettings = makeBaseSettings({
+        serviceType: "webdav",
+        webdav: davConf,
+        syncConfigDir: true,
+        syncBookmarks: false,
+        ignorePaths: ["^\\.obsidian/(?!snippets(?:/|$)).+"],
+      });
+
+      const runDeviceSync = async (
+        vaultCtx: ReturnType<typeof createDiskBackedObsidianVault>,
+        db: ReturnType<typeof createInMemoryInternalDBs>,
+        vaultId: string,
+        isMobile: boolean
+      ) => {
+        const fsRemote = new FakeFsWebdav(
+          davConf,
+          "SnippetsVault",
+          async () => {}
+        );
+        const fsEnc = new FakeFsEncrypt(fsRemote, "", "rclone-base64");
+        const errs: Error[] = [];
+        await syncer(
+          new FakeFsLocal(
+            vaultCtx.vault,
+            true,
+            false,
+            ".obsidian",
+            "remotely-save",
+            undefined,
+            "system",
+            vaultCtx.fileManager,
+            isMobile
+          ),
+          fsRemote,
+          fsEnc,
+          undefined,
+          db,
+          "manual",
+          "default",
+          vaultId,
+          ".obsidian",
+          snippetsOnlySettings,
+          "0.5.27",
+          async () => {},
+          () => "protect",
+          () => {},
+          undefined,
+          async (_s, e) => {
+            errs.push(e);
+          }
+        );
+        assert.deepEqual(errs, []);
+      };
+
+      // Seed Desktop with normal notes, Desktop-only plugins/themes/app.json, and nested CSS snippets
+      await desktopVault.vault.adapter.writeBinary(
+        "Notes/overview.md",
+        Buffer.from("# Overview\n", "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+      await desktopVault.vault.adapter.writeBinary(
+        ".obsidian/app.json",
+        Buffer.from('{"vimMode":true,"device":"desktop"}', "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+      await desktopVault.vault.adapter.writeBinary(
+        ".obsidian/community-plugins.json",
+        Buffer.from('["remotely-save","dataview"]', "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+      await desktopVault.vault.adapter.writeBinary(
+        ".obsidian/plugins/dataview/main.js",
+        Buffer.from("console.log('dataview desktop only');", "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+      await desktopVault.vault.adapter.writeBinary(
+        ".obsidian/themes/Minimal/theme.css",
+        Buffer.from("body { color: #111; }", "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+      await desktopVault.vault.adapter.writeBinary(
+        ".obsidian/snippets/callout.css",
+        Buffer.from(".callout { border-radius: 8px; }\n", "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+      await desktopVault.vault.adapter.writeBinary(
+        ".obsidian/snippets/sub/typography.css",
+        Buffer.from("body { line-height: 1.65; }\n", "utf8"),
+        { mtime: 1770500000000, ctime: 1770500000000 }
+      );
+
+      // Seed iPad with its own distinct .obsidian settings and NO .obsidian/snippets directory yet!
+      await ipadVault.vault.adapter.writeBinary(
+        ".obsidian/app.json",
+        Buffer.from('{"vimMode":false,"device":"ipad"}', "utf8"),
+        { mtime: 1770500005000, ctime: 1770500005000 }
+      );
+      await ipadVault.vault.adapter.writeBinary(
+        ".obsidian/community-plugins.json",
+        Buffer.from('["remotely-save"]', "utf8"),
+        { mtime: 1770500005000, ctime: 1770500005000 }
+      );
+      assert.equal(
+        fs.existsSync(ipadVault.toDiskPath(".obsidian/snippets")),
+        false,
+        "iPad starts without a .obsidian/snippets directory"
+      );
+
+      // Round 1: Desktop pushes to WebDAV
+      await runDeviceSync(desktopVault, dbDesktop, "desk-id", false);
+      assert.equal(
+        conflict409Count,
+        0,
+        "Folder MKCOL order must cause 0 HTTP 409s"
+      );
+      assert.equal(nodes.has("/SnippetsVault/Notes/overview.md"), true);
+      assert.equal(nodes.has("/SnippetsVault/.obsidian"), true);
+      assert.equal(nodes.has("/SnippetsVault/.obsidian/snippets"), true);
+      assert.equal(
+        nodes.has("/SnippetsVault/.obsidian/snippets/callout.css"),
+        true
+      );
+      assert.equal(nodes.has("/SnippetsVault/.obsidian/snippets/sub"), true);
+      assert.equal(
+        nodes.has("/SnippetsVault/.obsidian/snippets/sub/typography.css"),
+        true
+      );
+      assert.equal(nodes.has("/SnippetsVault/.obsidian/app.json"), false);
+      assert.equal(
+        nodes.has("/SnippetsVault/.obsidian/community-plugins.json"),
+        false
+      );
+      assert.equal(nodes.has("/SnippetsVault/.obsidian/plugins"), false);
+      assert.equal(nodes.has("/SnippetsVault/.obsidian/themes"), false);
+
+      // Round 2: iPad pulls from WebDAV — creates .obsidian/snippets + nested sub/ without touching iPad's app.json/plugins
+      await runDeviceSync(ipadVault, dbIpad, "ipad-id", true);
+      assert.equal(conflict409Count, 0);
+      assert.equal(
+        fs.readFileSync(ipadVault.toDiskPath("Notes/overview.md"), "utf8"),
+        "# Overview\n"
+      );
+      assert.equal(
+        fs.readFileSync(
+          ipadVault.toDiskPath(".obsidian/snippets/callout.css"),
+          "utf8"
+        ),
+        ".callout { border-radius: 8px; }\n"
+      );
+      assert.equal(
+        fs.readFileSync(
+          ipadVault.toDiskPath(".obsidian/snippets/sub/typography.css"),
+          "utf8"
+        ),
+        "body { line-height: 1.65; }\n"
+      );
+      assert.equal(
+        fs.readFileSync(ipadVault.toDiskPath(".obsidian/app.json"), "utf8"),
+        '{"vimMode":false,"device":"ipad"}',
+        "iPad app.json must remain untouched"
+      );
+      assert.equal(
+        fs.existsSync(ipadVault.toDiskPath(".obsidian/plugins/dataview")),
+        false,
+        "Desktop plugins must never sync to iPad"
+      );
+
+      // Round 3: iPad modifies callout.css, adds ipad-touch.css, and deletes sub/typography.css + sub/ folder -> syncs back to Desktop
+      await ipadVault.vault.adapter.writeBinary(
+        ".obsidian/snippets/callout.css",
+        Buffer.from(
+          ".callout { border-radius: 12px; padding: 1em; }\n",
+          "utf8"
+        ),
+        { mtime: 1770500020000, ctime: 1770500000000 }
+      );
+      await ipadVault.vault.adapter.writeBinary(
+        ".obsidian/snippets/ipad-touch.css",
+        Buffer.from(".clickable-icon { min-height: 44px; }\n", "utf8"),
+        { mtime: 1770500020000, ctime: 1770500020000 }
+      );
+      fs.rmSync(ipadVault.toDiskPath(".obsidian/snippets/sub"), {
+        recursive: true,
+        force: true,
+      });
+
+      await runDeviceSync(ipadVault, dbIpad, "ipad-id", true);
+      assert.equal(conflict409Count, 0);
+      assert.equal(nodes.has("/SnippetsVault/.obsidian/snippets/sub"), false);
+      assert.equal(
+        nodes.has("/SnippetsVault/.obsidian/snippets/ipad-touch.css"),
+        true
+      );
+
+      await runDeviceSync(desktopVault, dbDesktop, "desk-id", false);
+      assert.equal(
+        fs.readFileSync(
+          desktopVault.toDiskPath(".obsidian/snippets/callout.css"),
+          "utf8"
+        ),
+        ".callout { border-radius: 12px; padding: 1em; }\n"
+      );
+      assert.equal(
+        fs.readFileSync(
+          desktopVault.toDiskPath(".obsidian/snippets/ipad-touch.css"),
+          "utf8"
+        ),
+        ".clickable-icon { min-height: 44px; }\n"
+      );
+      assert.equal(
+        fs.existsSync(
+          desktopVault.toDiskPath(".obsidian/snippets/sub/typography.css")
+        ),
+        false
+      );
+      assert.equal(
+        fs.existsSync(desktopVault.toDiskPath(".obsidian/snippets/sub")),
+        false,
+        "Deleted nested directory inside .obsidian/snippets must be removed cleanly on Desktop"
+      );
+      assert.equal(
+        fs.readFileSync(desktopVault.toDiskPath(".obsidian/app.json"), "utf8"),
+        '{"vimMode":true,"device":"desktop"}',
+        "Desktop app.json must remain untouched"
+      );
+      assert.equal(
+        fs.existsSync(
+          desktopVault.toDiskPath(".obsidian/plugins/dataview/main.js")
+        ),
+        true,
+        "Desktop dataview plugin must remain untouched"
+      );
+    } finally {
+      fs.rmSync(tmpDesktop, { recursive: true, force: true });
+      fs.rmSync(tmpIpad, { recursive: true, force: true });
+      await srv.close();
     }
   });
 });

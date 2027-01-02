@@ -16,9 +16,7 @@ function xmlEscape(str) {
 function readReqBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on("data", (c) =>
-      chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
-    );
+    req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -211,7 +209,9 @@ class CdpClient {
       } catch (err) {
         if (
           attempt < retries &&
-          String(err?.message || err).includes("Execution context was destroyed")
+          String(err?.message || err).includes(
+            "Execution context was destroyed"
+          )
         ) {
           await new Promise((r) => setTimeout(r, 400));
           continue;
@@ -281,7 +281,12 @@ async function main() {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-enc-e2e-"));
   const xdgConfigDir = path.join(tmpBase, "xdg-config");
   const vaultDir = path.join(tmpBase, "EncryptedR2Vault");
-  const pluginDir = path.join(vaultDir, ".obsidian", "plugins", "remotely-save");
+  const pluginDir = path.join(
+    vaultDir,
+    ".obsidian",
+    "plugins",
+    "remotely-save"
+  );
   fs.mkdirSync(pluginDir, { recursive: true });
   fs.mkdirSync(path.join(xdgConfigDir, "obsidian"), { recursive: true });
 
@@ -379,17 +384,15 @@ async function main() {
     }
   );
 
-  obsProc.stdout.on("data", (d) =>
-    process.stdout.write(`[obsidian:out] ${d}`)
-  );
-  obsProc.stderr.on("data", (d) =>
-    process.stderr.write(`[obsidian:err] ${d}`)
-  );
+  obsProc.stdout.on("data", (d) => process.stdout.write(`[obsidian:out] ${d}`));
+  obsProc.stderr.on("data", (d) => process.stderr.write(`[obsidian:err] ${d}`));
 
   let cdp;
   try {
     const target = await waitForVaultCdpTarget(debugPort, 45000);
-    console.log(`Connected to Obsidian target: ${target.title} (${target.url})`);
+    console.log(
+      `Connected to Obsidian target: ${target.title} (${target.url})`
+    );
     cdp = new CdpClient(target.webSocketDebuggerUrl);
     await cdp.connect();
 
@@ -491,7 +494,10 @@ async function main() {
         };
       })()
     `);
-    console.log("Scenario 1 Round 2 (rclone equal alignment):", rcloneRound2Equal);
+    console.log(
+      "Scenario 1 Round 2 (rclone equal alignment):",
+      rcloneRound2Equal
+    );
     assert.equal(
       rcloneRound2Equal.errors.length,
       0,
@@ -533,7 +539,10 @@ async function main() {
         };
       })()
     `);
-    console.log("Scenario 2 (rclone remote folder+file deletion):", rcloneRound3Delete);
+    console.log(
+      "Scenario 2 (rclone remote folder+file deletion):",
+      rcloneRound3Delete
+    );
     assert.equal(rcloneRound3Delete.errors.length, 0);
     assert.equal(
       rcloneRound3Delete.fileExists,
@@ -658,7 +667,10 @@ async function main() {
         };
       })()
     `);
-    console.log("Scenario 4 (Real Obsidian IndexedDB iOS self-healing):", iosSelfHealResult);
+    console.log(
+      "Scenario 4 (Real Obsidian IndexedDB iOS self-healing):",
+      iosSelfHealResult
+    );
     assert.equal(
       iosSelfHealResult.resolvedVaultRandomID,
       "ios-healthy-id",
@@ -675,7 +687,433 @@ async function main() {
       "Aborted ios-crashed-id orphan records must be cleaned from IndexedDB"
     );
 
-    console.log("\nALL 4 REAL OBSIDIAN ENCRYPTED SYNC & iOS SELF-HEALING E2E SCENARIOS PASSED!");
+    // =========================================================================
+    // E2E Scenario 5: Issue #1022 Fine-Grained `.obsidian/snippets`-Only Sync
+    // (including nested & empty snippet directories and directory deletions)
+    // in Real Obsidian Desktop over Strict RFC 4918 WebDAV
+    // =========================================================================
+    const davNodes = new Map([
+      ["/", { isDir: true, body: Buffer.alloc(0), mtimeMs: 1770600000000 }],
+    ]);
+    let dav409Count = 0;
+    const normDavPath = (u) => {
+      const clean = decodeURIComponent(String(u).split("?")[0]).replace(
+        /\/+$/,
+        ""
+      );
+      return clean === "" ? "/" : clean;
+    };
+    const parentDavPath = (p) => {
+      if (p === "/") return "/";
+      const idx = p.lastIndexOf("/");
+      return idx <= 0 ? "/" : p.slice(0, idx);
+    };
+    const dav1022Server = http.createServer(async (req, res) => {
+      const method = (req.method || "GET").toUpperCase();
+      const p = normDavPath(req.url || "/");
+      const body = await readReqBody(req);
+
+      if (method === "OPTIONS") {
+        res.writeHead(200, {
+          DAV: "1, 2",
+          Allow: "OPTIONS, PROPFIND, MKCOL, GET, HEAD, PUT, DELETE",
+        });
+        res.end();
+        return;
+      }
+      if (method === "PROPFIND") {
+        const entry = davNodes.get(p);
+        if (!entry) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const depth = String(req.headers.depth ?? "1");
+        const items = [[p, entry]];
+        if (entry.isDir && depth !== "0") {
+          for (const [k, v] of davNodes.entries()) {
+            if (k !== p && parentDavPath(k) === p) {
+              items.push([k, v]);
+            }
+          }
+        }
+        const xmlResponses = items
+          .map(([k, v]) => {
+            const href =
+              k === "/"
+                ? "/"
+                : `${k
+                    .split("/")
+                    .map((seg) => encodeURIComponent(seg))
+                    .join("/")}${v.isDir ? "/" : ""}`;
+            const rt = v.isDir ? "<d:collection/>" : "";
+            const len = v.isDir
+              ? ""
+              : `<d:getcontentlength>${v.body.byteLength}</d:getcontentlength>`;
+            return `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:resourcetype>${rt}</d:resourcetype>${len}<d:getlastmodified>${new Date(
+              v.mtimeMs
+            ).toUTCString()}</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+          })
+          .join("");
+        res.writeHead(207, {
+          "Content-Type": "application/xml; charset=utf-8",
+        });
+        res.end(
+          `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${xmlResponses}</d:multistatus>`
+        );
+        return;
+      }
+      if (method === "MKCOL") {
+        const parent = davNodes.get(parentDavPath(p));
+        if (!parent || !parent.isDir) {
+          dav409Count += 1;
+          res.writeHead(409);
+          res.end("Missing parent collection");
+          return;
+        }
+        if (davNodes.has(p)) {
+          res.writeHead(405);
+          res.end();
+          return;
+        }
+        davNodes.set(p, {
+          isDir: true,
+          body: Buffer.alloc(0),
+          mtimeMs: Date.now(),
+        });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (method === "PUT") {
+        const parent = davNodes.get(parentDavPath(p));
+        if (!parent || !parent.isDir) {
+          dav409Count += 1;
+          res.writeHead(409);
+          res.end("Missing parent collection");
+          return;
+        }
+        const existed = davNodes.has(p);
+        davNodes.set(p, { isDir: false, body, mtimeMs: Date.now() });
+        res.writeHead(existed ? 204 : 201);
+        res.end();
+        return;
+      }
+      if (method === "GET" || method === "HEAD") {
+        const entry = davNodes.get(p);
+        if (!entry || entry.isDir) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(entry.body.byteLength),
+          "Last-Modified": new Date(entry.mtimeMs).toUTCString(),
+        });
+        res.end(method === "HEAD" ? undefined : entry.body);
+        return;
+      }
+      if (method === "DELETE") {
+        if (!davNodes.has(p)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        for (const k of [...davNodes.keys()]) {
+          if (k === p || k.startsWith(`${p}/`)) {
+            davNodes.delete(k);
+          }
+        }
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(405);
+      res.end();
+    });
+    await new Promise((resolve, reject) => {
+      dav1022Server.once("error", reject);
+      dav1022Server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const dav1022Origin = `http://127.0.0.1:${dav1022Server.address().port}`;
+
+    try {
+      // Seed Desktop .obsidian files (plugins, themes, app.json, bookmarks.json) + .obsidian/snippets (files, nested dir, empty dir) + normal vault note
+      const note1022Path = path.join(vaultDir, "SnippetsGuide", "usage.md");
+      fs.mkdirSync(path.dirname(note1022Path), { recursive: true });
+      fs.writeFileSync(note1022Path, "# Snippets Guide\n", "utf8");
+
+      fs.writeFileSync(
+        path.join(vaultDir, ".obsidian", "app.json"),
+        '{"vimMode":true,"device":"desktop"}',
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(vaultDir, ".obsidian", "bookmarks.json"),
+        '{"items":[{"type":"file","path":"SnippetsGuide/usage.md"}]}',
+        "utf8"
+      );
+      const desktopOnlyPluginDir = path.join(
+        vaultDir,
+        ".obsidian",
+        "plugins",
+        "desktop-only-plugin"
+      );
+      fs.mkdirSync(desktopOnlyPluginDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(desktopOnlyPluginDir, "main.js"),
+        "console.log('desktop-only');\n",
+        "utf8"
+      );
+      const desktopThemeDir = path.join(
+        vaultDir,
+        ".obsidian",
+        "themes",
+        "DesktopTheme"
+      );
+      fs.mkdirSync(desktopThemeDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(desktopThemeDir, "theme.css"),
+        "body { background: #fafafa; }\n",
+        "utf8"
+      );
+
+      const snippetsRoot = path.join(vaultDir, ".obsidian", "snippets");
+      fs.mkdirSync(path.join(snippetsRoot, "ipad"), { recursive: true });
+      fs.mkdirSync(path.join(snippetsRoot, "empty-folder"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(snippetsRoot, "callout.css"),
+        ".callout { border-radius: 10px; }\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(snippetsRoot, "ipad", "layout.css"),
+        ".workspace-leaf { padding: 8px; }\n",
+        "utf8"
+      );
+
+      // Wait for Obsidian's file watcher to index SnippetsGuide/usage.md
+      const indexed1022 = await cdp.evaluate(`
+        (async () => {
+          const deadline = Date.now() + 10000;
+          while (Date.now() < deadline) {
+            if (window.app.vault.getAbstractFileByPath("SnippetsGuide/usage.md")) {
+              return true;
+            }
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return false;
+        })()
+      `);
+      assert.equal(
+        indexed1022,
+        true,
+        "Obsidian must index SnippetsGuide/usage.md"
+      );
+
+      // Round 1 (Desktop Push in real Obsidian): syncConfigDir=true + ignorePaths excluding everything in .obsidian except snippets
+      await cdp.evaluate(`
+        (async () => {
+          const plugin = window.app.plugins.plugins["remotely-save"];
+          plugin.vaultRandomID = "issue1022-desktop-id";
+          plugin.settings.serviceType = "webdav";
+          plugin.settings.password = "";
+          plugin.settings.webdav = Object.assign({}, plugin.settings.webdav, {
+            address: ${JSON.stringify(dav1022Origin)},
+            username: "u",
+            password: "p",
+            authType: "basic",
+            depth: "manual_1",
+            manualRecursive: true,
+            remoteBaseDir: "Issue1022Vault",
+          });
+          plugin.settings.syncConfigDir = true;
+          plugin.settings.syncBookmarks = false;
+          plugin.settings.ignorePaths = ["^\\\\.obsidian/(?!snippets(?:/|$)).+"];
+          plugin.settings.onlyAllowPaths = [];
+          await plugin.saveSettings();
+          await plugin.syncRun("manual");
+        })()
+      `);
+
+      assert.equal(
+        dav409Count,
+        0,
+        "Strict WebDAV must observe 0 HTTP 409 parent-folder order errors"
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/SnippetsGuide/usage.md"),
+        true
+      );
+      assert.equal(davNodes.has("/Issue1022Vault/.obsidian"), true);
+      assert.equal(davNodes.has("/Issue1022Vault/.obsidian/snippets"), true);
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/snippets/callout.css"),
+        true
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/snippets/ipad"),
+        true
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/snippets/ipad/layout.css"),
+        true
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/snippets/empty-folder"),
+        true,
+        "Empty subdirectory inside .obsidian/snippets must also sync cleanly"
+      );
+      for (const forbidden of [
+        "/Issue1022Vault/.obsidian/app.json",
+        "/Issue1022Vault/.obsidian/community-plugins.json",
+        "/Issue1022Vault/.obsidian/bookmarks.json",
+        "/Issue1022Vault/.obsidian/plugins",
+        "/Issue1022Vault/.obsidian/themes",
+      ]) {
+        assert.equal(
+          davNodes.has(forbidden),
+          false,
+          `Other .obsidian item ${forbidden} must NOT be uploaded`
+        );
+      }
+
+      // Round 2 (Fresh iPad Pull in real Obsidian): local starts without .obsidian/snippets and with iPad-specific app.json
+      fs.rmSync(snippetsRoot, { recursive: true, force: true });
+      fs.rmSync(desktopOnlyPluginDir, { recursive: true, force: true });
+      fs.writeFileSync(
+        path.join(vaultDir, ".obsidian", "app.json"),
+        '{"vimMode":false,"device":"ipad"}',
+        "utf8"
+      );
+
+      await cdp.evaluate(`
+        (async () => {
+          const plugin = window.app.plugins.plugins["remotely-save"];
+          plugin.vaultRandomID = "issue1022-ipad-id";
+          await plugin.syncRun("manual");
+        })()
+      `);
+
+      assert.equal(
+        fs.readFileSync(path.join(snippetsRoot, "callout.css"), "utf8"),
+        ".callout { border-radius: 10px; }\n"
+      );
+      assert.equal(
+        fs.readFileSync(path.join(snippetsRoot, "ipad", "layout.css"), "utf8"),
+        ".workspace-leaf { padding: 8px; }\n"
+      );
+      assert.equal(
+        fs.existsSync(path.join(snippetsRoot, "empty-folder")),
+        true,
+        "Fresh pull in real Obsidian must recreate empty subdirectory inside .obsidian/snippets"
+      );
+      assert.equal(
+        fs.readFileSync(path.join(vaultDir, ".obsidian", "app.json"), "utf8"),
+        '{"vimMode":false,"device":"ipad"}',
+        "iPad local app.json must remain untouched"
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/app.json"),
+        false,
+        "iPad local app.json must not be pushed to remote"
+      );
+
+      // Round 3 (Remote snippet update + subdirectory & empty-folder deletion -> Real Obsidian local deletion)
+      for (const k of [...davNodes.keys()]) {
+        if (
+          k === "/Issue1022Vault/.obsidian/snippets/ipad" ||
+          k.startsWith("/Issue1022Vault/.obsidian/snippets/ipad/") ||
+          k === "/Issue1022Vault/.obsidian/snippets/empty-folder"
+        ) {
+          davNodes.delete(k);
+        }
+      }
+      davNodes.set("/Issue1022Vault/.obsidian/snippets/callout.css", {
+        isDir: false,
+        body: Buffer.from(".callout { border-radius: 16px; }\n", "utf8"),
+        mtimeMs: Date.now() + 5000,
+      });
+
+      await cdp.evaluate(`
+        (async () => {
+          const plugin = window.app.plugins.plugins["remotely-save"];
+          await plugin.syncRun("manual");
+        })()
+      `);
+
+      assert.equal(
+        fs.readFileSync(path.join(snippetsRoot, "callout.css"), "utf8"),
+        ".callout { border-radius: 16px; }\n"
+      );
+      assert.equal(
+        fs.existsSync(path.join(snippetsRoot, "ipad")),
+        false,
+        "Real Obsidian DataAdapter must cleanly delete nested .obsidian/snippets/ipad directory"
+      );
+      assert.equal(
+        fs.existsSync(path.join(snippetsRoot, "empty-folder")),
+        false,
+        "Real Obsidian DataAdapter must cleanly delete empty .obsidian/snippets/empty-folder directory"
+      );
+      assert.equal(
+        fs.readFileSync(path.join(vaultDir, ".obsidian", "app.json"), "utf8"),
+        '{"vimMode":false,"device":"ipad"}'
+      );
+
+      // Round 4 (Alternative onlyAllowPaths configuration in Real Obsidian):
+      // Verify `onlyAllowPaths: ["^(?!\\.obsidian/)", "^\\.obsidian/snippets(?:/|$)"]` with `syncConfigDir: true`
+      fs.mkdirSync(path.join(snippetsRoot, "allow-sub"), { recursive: true });
+      fs.writeFileSync(
+        path.join(snippetsRoot, "allow-sub", "cards.css"),
+        ".cards { display: grid; }\n",
+        "utf8"
+      );
+      await cdp.evaluate(`
+        (async () => {
+          const plugin = window.app.plugins.plugins["remotely-save"];
+          plugin.settings.ignorePaths = [];
+          plugin.settings.onlyAllowPaths = [
+            "^(?!\\\\.obsidian/)",
+            "^\\\\.obsidian/snippets(?:/|$)",
+          ];
+          await plugin.saveSettings();
+          await plugin.syncRun("manual");
+        })()
+      `);
+      assert.equal(dav409Count, 0);
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/snippets/allow-sub"),
+        true
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/snippets/allow-sub/cards.css"),
+        true
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/app.json"),
+        false,
+        "onlyAllowPaths mode must still block .obsidian/app.json"
+      );
+      assert.equal(
+        davNodes.has("/Issue1022Vault/.obsidian/plugins"),
+        false,
+        "onlyAllowPaths mode must still block .obsidian/plugins"
+      );
+
+      console.log(
+        "Scenario 5 (Issue #1022 .obsidian/snippets-only regex sync & nested/empty directory lifecycle in Real Obsidian): PASSED"
+      );
+    } finally {
+      await new Promise((resolve) => dav1022Server.close(() => resolve()));
+    }
+
+    console.log(
+      "\nALL 5 REAL OBSIDIAN ENCRYPTED SYNC, iOS SELF-HEALING & #1022 SNIPPETS-ONLY E2E SCENARIOS PASSED!"
+    );
   } finally {
     cdp?.close();
     if (obsProc.exitCode === null) {
