@@ -10,7 +10,12 @@
     "dev": "webpack --mode development --watch",
     "format": "npx @biomejs/biome check --write .",
     "clean": "npx rimraf main.js",
-    "test": "npm run typecheck && node --import=tsx tests/static_assets/runMocha.mjs"
+    "test": "npm run typecheck && node --import=tsx tests/static_assets/runMocha.mjs",
+    "test:e2e:servers": "node --import=tsx tests/static_assets/runRealServersMatrixE2E.mjs",
+    "test:e2e:obsidian": "xvfb-run --auto-servernum --server-args=\"-screen 0 1280x800x24\" node tests/static_assets/runRealObsidianAllServersE2E.mjs",
+    "test:e2e:encrypted": "xvfb-run --auto-servernum --server-args=\"-screen 0 1280x800x24\" node tests/static_assets/runObsidianEncryptedSyncE2E.mjs",
+    "test:e2e:nextcloud": "xvfb-run --auto-servernum --server-args=\"-screen 0 1280x800x24\" node tests/static_assets/runObsidianNextcloudE2E.mjs",
+    "test:e2e": "npm run build && npm run test:e2e:servers && npm run test:e2e:obsidian && npm run test:e2e:encrypted"
   },
   "browser": {
     "path": "path-browserify",

@@ -67,10 +67,12 @@ import { I18n } from "./i18n";
 import type { LangTypeAndAuto, TransFunc } from "./i18n";
 import {
   type InternalDBs,
+  VAULT_RANDOM_ID_LOCAL_STORAGE_KEY,
   clearAllLoggerOutputRecords,
   clearExpiredSyncPlanRecords,
   getLastFailedSyncTimeByVault,
   getLastSuccessSyncTimeByVault,
+  normalizeVaultBasePath,
   prepareDBs,
   upsertLastFailedSyncTimeByVault,
   upsertLastSuccessSyncTimeByVault,
@@ -478,9 +480,30 @@ export default class RemotelySavePlugin extends Plugin {
         // change status to "syncing..." on statusbar
         this.updateLastSyncMsg(s, "syncing", -1, -1);
       } else if (step === 8 && everythingOk) {
-        const ts = Date.now();
-        await upsertLastSuccessSyncTimeByVault(this.db, this.vaultRandomID, ts);
-        this.updateLastSyncMsg(s, "not_syncing", ts, null); // hack: 'not_syncing'
+        if (s === "dry") {
+          const prevSucc = await getLastSuccessSyncTimeByVault(
+            this.db,
+            this.vaultRandomID
+          );
+          const prevFail = await getLastFailedSyncTimeByVault(
+            this.db,
+            this.vaultRandomID
+          );
+          this.updateLastSyncMsg(
+            s,
+            "not_syncing",
+            prevSucc ?? null,
+            prevFail ?? null
+          );
+        } else {
+          const ts = Date.now();
+          await upsertLastSuccessSyncTimeByVault(
+            this.db,
+            this.vaultRandomID,
+            ts
+          );
+          this.updateLastSyncMsg(s, "not_syncing", ts, null); // hack: 'not_syncing'
+        }
       } else if (!everythingOk) {
         const ts = Date.now();
         await upsertLastFailedSyncTimeByVault(this.db, this.vaultRandomID, ts);
@@ -604,13 +627,15 @@ export default class RemotelySavePlugin extends Plugin {
     // no need to await this
     this.tryToAddIgnoreFile();
 
-    const vaultBasePath = this.getVaultBasePath();
+    const rawVaultBasePath = this.getRawVaultBasePath();
+    const vaultBasePath = normalizeVaultBasePath(rawVaultBasePath);
 
     try {
       await this.prepareDBAndVaultRandomID(
         vaultBasePath,
         vaultRandomIDFromOldConfigFile,
-        profileID
+        profileID,
+        rawVaultBasePath
       );
     } catch (err: unknown) {
       const errMsg =
@@ -1860,7 +1885,7 @@ export default class RemotelySavePlugin extends Plugin {
     }
   }
 
-  getVaultBasePath() {
+  getRawVaultBasePath() {
     if (this.app.vault.adapter instanceof FileSystemAdapter) {
       // in desktop
       return this.app.vault.adapter.getBasePath().split("?")[0];
@@ -1870,18 +1895,62 @@ export default class RemotelySavePlugin extends Plugin {
     }
   }
 
+  getVaultBasePath() {
+    return normalizeVaultBasePath(this.getRawVaultBasePath());
+  }
+
+  loadVaultRandomIDFromLocalStorage(): string {
+    try {
+      if (typeof this.app?.loadLocalStorage === "function") {
+        const val = this.app.loadLocalStorage(
+          VAULT_RANDOM_ID_LOCAL_STORAGE_KEY
+        );
+        if (typeof val === "string" && val.trim() !== "") {
+          return val.trim();
+        }
+      }
+    } catch (err) {
+      console.debug(
+        "failed to load vaultRandomID from vault localStorage",
+        err
+      );
+    }
+    return "";
+  }
+
+  saveVaultRandomIDToLocalStorage(vaultRandomID: string | null) {
+    try {
+      if (typeof this.app?.saveLocalStorage === "function") {
+        this.app.saveLocalStorage(
+          VAULT_RANDOM_ID_LOCAL_STORAGE_KEY,
+          vaultRandomID
+        );
+      }
+    } catch (err) {
+      console.debug("failed to save vaultRandomID to vault localStorage", err);
+    }
+  }
+
   async prepareDBAndVaultRandomID(
     vaultBasePath: string,
     vaultRandomIDFromOldConfigFile: string,
-    profileID: string
+    profileID: string,
+    rawVaultBasePath?: string
   ) {
+    const vaultRandomIDFromLocalStorage =
+      this.loadVaultRandomIDFromLocalStorage();
     const { db, vaultRandomID } = await prepareDBs(
       vaultBasePath,
       vaultRandomIDFromOldConfigFile,
-      profileID
+      profileID,
+      {
+        rawVaultBasePath,
+        vaultRandomIDFromLocalStorage,
+      }
     );
     this.db = db;
     this.vaultRandomID = vaultRandomID;
+    this.saveVaultRandomIDToLocalStorage(vaultRandomID);
   }
 
   enableAutoSyncIfSet() {

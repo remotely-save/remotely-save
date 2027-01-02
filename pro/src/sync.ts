@@ -440,7 +440,8 @@ const ensembleMixedEnties = async (
   } else {
     // normally go through the prevSyncEntityList
     for (const prevSync of prevSyncEntityList) {
-      const key = prevSync.key!;
+      const rawPrevKey = prevSync.key!;
+      const key = rawPrevKey.normalize("NFC");
 
       if (!(key in skipOrNotResults)) {
         const skipOrNot = checkIsSkipItemOrNotByName(
@@ -456,11 +457,24 @@ const ensembleMixedEnties = async (
       }
 
       // TODO: abstraction leaking?
+      const normalizedPrevSyncInput: Entity =
+        rawPrevKey === key
+          ? prevSync
+          : {
+              ...prevSync,
+              key,
+              keyRaw:
+                prevSync.keyRaw === rawPrevKey
+                  ? key
+                  : prevSync.keyRaw.normalize("NFC"),
+            };
       const prevSyncCopied = await fsEncrypt.encryptEntity(
-        copyEntityAndFixTimeFormat(prevSync, serviceType)
+        copyEntityAndFixTimeFormat(normalizedPrevSyncInput, serviceType)
       );
       if (finalMappings.hasOwnProperty(key)) {
-        finalMappings[key].prevSync = prevSyncCopied;
+        if (finalMappings[key].prevSync === undefined || rawPrevKey === key) {
+          finalMappings[key].prevSync = prevSyncCopied;
+        }
       } else {
         finalMappings[key] = {
           key: key,
@@ -1270,12 +1284,12 @@ const splitFourStepsOnEntityMappings = (
     if (
       val.decision === "local_is_created_too_large_then_do_nothing" ||
       val.decision === "remote_is_created_too_large_then_do_nothing" ||
+      val.decision === "conflict_created_then_do_nothing" ||
       val.decision === "folder_to_skip"
     ) {
       // pass
     } else if (
       val.decision === "equal" ||
-      val.decision === "conflict_created_then_do_nothing" ||
       val.decision === "folder_existed_both_then_do_nothing"
     ) {
       if (
@@ -1436,6 +1450,7 @@ const dispatchOperationToActualV3 = async (
   } else if (
     r.decision === "local_is_created_too_large_then_do_nothing" ||
     r.decision === "remote_is_created_too_large_then_do_nothing" ||
+    r.decision === "conflict_created_then_do_nothing" ||
     r.decision === "folder_to_skip"
   ) {
     // !! no actual sync being kept happens,
@@ -1443,7 +1458,6 @@ const dispatchOperationToActualV3 = async (
     // pass
   } else if (
     r.decision === "equal" ||
-    r.decision === "conflict_created_then_do_nothing" ||
     r.decision === "folder_existed_both_then_do_nothing"
   ) {
     // !! we MIGHT need to upsert the record,
@@ -1454,32 +1468,46 @@ const dispatchOperationToActualV3 = async (
       // we don't need to update prevSync, because the record is already there!
 
       // but we might need to update content, because it's a new feature
-      if (conflictAction === "smart_conflict") {
-        if (isMergable(r.local!)) {
+      if (
+        conflictAction === "smart_conflict" &&
+        r.local !== undefined
+      ) {
+        if (isMergable(r.local)) {
           const k = await getFileContentHistoryByVaultAndProfile(
             db,
             vaultRandomID,
             profileID,
-            r.local!
+            r.local
           );
           if (k === null || k === undefined) {
             await upsertFileContentHistoryByVaultAndProfile(
               db,
               vaultRandomID,
               profileID,
-              r.local!,
-              await fsLocal.readFile(r.local!.keyRaw)
+              r.local,
+              await fsLocal.readFile(r.local.key!)
             );
           }
+        } else if (
+          r.key.endsWith(".md") ||
+          r.key.endsWith(".markdown")
+        ) {
+          await clearFileContentHistoryByVaultAndProfile(
+            db,
+            vaultRandomID,
+            profileID,
+            r.key
+          );
         }
       }
     } else {
       // if we don't have prevSync, we use remote entity AND local mtime
       // as if it is "uploaded"
       if (r.remote !== undefined) {
-        let entity = r.remote;
-        // TODO: abstract away the dirty hack
-        entity = fullfillMTimeOfRemoteEntityInplace(entity, r.local?.mtimeCli);
+        const entity = fullfillMTimeOfRemoteEntityInplace(
+          Object.assign({}, r.remote),
+          r.local?.mtimeCli
+        );
 
         if (entity !== undefined) {
           await upsertPrevSyncRecordByVaultAndProfile(
@@ -1488,14 +1516,27 @@ const dispatchOperationToActualV3 = async (
             profileID,
             entity
           );
-          if (conflictAction === "smart_conflict") {
-            if (isMergable(entity)) {
+          if (
+            conflictAction === "smart_conflict" &&
+            r.local !== undefined
+          ) {
+            if (isMergable(r.local)) {
               await upsertFileContentHistoryByVaultAndProfile(
                 db,
                 vaultRandomID,
                 profileID,
                 entity,
-                await fsLocal.readFile(entity.keyRaw)
+                await fsLocal.readFile(r.local.key!)
+              );
+            } else if (
+              r.key.endsWith(".md") ||
+              r.key.endsWith(".markdown")
+            ) {
+              await clearFileContentHistoryByVaultAndProfile(
+                db,
+                vaultRandomID,
+                profileID,
+                r.key
               );
             }
           }
@@ -1526,13 +1567,20 @@ const dispatchOperationToActualV3 = async (
       entity
     );
     if (conflictAction === "smart_conflict") {
-      if (isMergable(entity)) {
+      if (content !== undefined && isMergable(r.local ?? entity)) {
         await upsertFileContentHistoryByVaultAndProfile(
           db,
           vaultRandomID,
           profileID,
           entity,
-          content!
+          content
+        );
+      } else if (r.key.endsWith(".md") || r.key.endsWith(".markdown")) {
+        await clearFileContentHistoryByVaultAndProfile(
+          db,
+          vaultRandomID,
+          profileID,
+          r.key
         );
       }
     }
@@ -1552,20 +1600,34 @@ const dispatchOperationToActualV3 = async (
       e1 = entity;
       c1 = content;
     }
+    const syncedRemote =
+      r.remote !== undefined
+        ? fullfillMTimeOfRemoteEntityInplace(
+            Object.assign({}, r.remote),
+            e1?.mtimeCli
+          )
+        : r.remote!;
     await upsertPrevSyncRecordByVaultAndProfile(
       db,
       vaultRandomID,
       profileID,
-      r.remote!
+      syncedRemote
     );
     if (conflictAction === "smart_conflict") {
-      if (isMergable(r.remote!)) {
+      if (c1 !== undefined && isMergable(e1 ?? syncedRemote)) {
         await upsertFileContentHistoryByVaultAndProfile(
           db,
           vaultRandomID,
           profileID,
-          r.remote!,
-          c1! // always file, always has real value
+          syncedRemote,
+          c1
+        );
+      } else if (r.key.endsWith(".md") || r.key.endsWith(".markdown")) {
+        await clearFileContentHistoryByVaultAndProfile(
+          db,
+          vaultRandomID,
+          profileID,
+          r.key
         );
       }
     }
@@ -1579,14 +1641,12 @@ const dispatchOperationToActualV3 = async (
       r.key
     );
     if (conflictAction === "smart_conflict") {
-      if (isMergable(r.remote!)) {
-        await clearFileContentHistoryByVaultAndProfile(
-          db,
-          vaultRandomID,
-          profileID,
-          r.key
-        );
-      }
+      await clearFileContentHistoryByVaultAndProfile(
+        db,
+        vaultRandomID,
+        profileID,
+        r.key
+      );
     }
   } else if (r.decision === "remote_is_deleted_thus_also_delete_local") {
     // remote is deleted, we need to delete local now
@@ -1598,14 +1658,12 @@ const dispatchOperationToActualV3 = async (
       r.key
     );
     if (conflictAction === "smart_conflict") {
-      if (isMergable(r.local!)) {
-        await clearFileContentHistoryByVaultAndProfile(
-          db,
-          vaultRandomID,
-          profileID,
-          r.key
-        );
-      }
+      await clearFileContentHistoryByVaultAndProfile(
+        db,
+        vaultRandomID,
+        profileID,
+        r.key
+      );
     }
   } else if (
     r.decision === "conflict_created_then_smart_conflict" ||
@@ -1648,6 +1706,12 @@ const dispatchOperationToActualV3 = async (
         profileID,
         r.key
       );
+      await clearFileContentHistoryByVaultAndProfile(
+        db,
+        vaultRandomID,
+        profileID,
+        r.key
+      );
       const mtimeCli = (await fsLocal.stat(r.key)).mtimeCli!;
       await tryDuplicateFile(
         r.key,
@@ -1655,8 +1719,16 @@ const dispatchOperationToActualV3 = async (
         fsEncrypt,
         async (upload) => {
           if (upload !== undefined) {
-            // TODO: abstract away the dirty hack
-            fullfillMTimeOfRemoteEntityInplace(upload, mtimeCli);
+            let dupLocalMtime = mtimeCli;
+            if (upload.key !== undefined) {
+              try {
+                dupLocalMtime =
+                  (await fsLocal.stat(upload.key)).mtimeCli ?? mtimeCli;
+              } catch {
+                // fallback to original mtimeCli
+              }
+            }
+            fullfillMTimeOfRemoteEntityInplace(upload, dupLocalMtime);
             await upsertPrevSyncRecordByVaultAndProfile(
               db,
               vaultRandomID,
@@ -1667,11 +1739,18 @@ const dispatchOperationToActualV3 = async (
         },
         async (download) => {
           if (download !== undefined) {
+            const syncedDownload =
+              r.remote !== undefined
+                ? fullfillMTimeOfRemoteEntityInplace(
+                    Object.assign({}, r.remote),
+                    download.mtimeCli
+                  )
+                : download;
             await upsertPrevSyncRecordByVaultAndProfile(
               db,
               vaultRandomID,
               profileID,
-              download
+              syncedDownload
             );
           }
         }

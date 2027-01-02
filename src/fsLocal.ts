@@ -14,6 +14,8 @@ import { type FileManager, TFile, TFolder, type Vault } from "obsidian";
 import {
   bufferToArrayBuffer,
   mkdirpInVault,
+  resolveAdapterPath,
+  resolveWriteAdapterPath,
   statFix,
   unixTimeToStr,
 } from "./misc";
@@ -65,7 +67,7 @@ export class FakeFsLocal extends FakeFs {
     this.profiler?.insert("finish getting walk for local");
     for (const entry of localTAbstractFiles) {
       let r: Entity | undefined = undefined;
-      let key = entry.path;
+      let key = entry.path.normalize("NFC");
       if (key.startsWith("/")) {
         // why?
         // just remove leading slash /
@@ -145,14 +147,17 @@ export class FakeFsLocal extends FakeFs {
   }
 
   async stat(key: string): Promise<Entity> {
-    const statRes = await statFix(this.vault, key);
+    const cleanKey = key.replace(/\/+$/, "");
+    const statRes = await statFix(this.vault, cleanKey);
     if (statRes === undefined || statRes === null) {
       throw Error(`${key} does not exist! cannot stat for local`);
     }
     const isFolder = statRes.type === "folder";
+    const canonicalBase = cleanKey.normalize("NFC");
+    const canonicalKey = isFolder ? `${canonicalBase}/` : canonicalBase;
     return {
-      key: isFolder ? `${key}/` : key, // local always unencrypted
-      keyRaw: isFolder ? `${key}/` : key,
+      key: canonicalKey, // local always unencrypted
+      keyRaw: canonicalKey,
       ctimeCli: statRes.ctime,
       mtimeCli: statRes.mtime,
       mtimeSvr: statRes.mtime,
@@ -166,8 +171,9 @@ export class FakeFsLocal extends FakeFs {
 
   async mkdir(key: string, mtime?: number, ctime?: number): Promise<Entity> {
     // console.debug(`mkdir: ${key}`);
-    await mkdirpInVault(key, this.vault);
-    return await this.stat(key);
+    const canonicalFolder = `${key.replace(/\/+$/, "").normalize("NFC")}/`;
+    await mkdirpInVault(canonicalFolder, this.vault);
+    return await this.stat(canonicalFolder);
   }
 
   async writeFile(
@@ -176,15 +182,18 @@ export class FakeFsLocal extends FakeFs {
     mtime: number,
     ctime: number
   ): Promise<Entity> {
-    await this.vault.adapter.writeBinary(key, content, {
+    const targetPath = await resolveWriteAdapterPath(this.vault, key);
+    await mkdirpInVault(targetPath, this.vault);
+    await this.vault.adapter.writeBinary(targetPath, content, {
       mtime: mtime,
       ctime: ctime,
     });
-    return await this.stat(key);
+    return await this.stat(key.normalize("NFC"));
   }
 
   async readFile(key: string): Promise<ArrayBuffer> {
-    return await this.vault.adapter.readBinary(key);
+    const resolvedPath = await resolveAdapterPath(this.vault, key);
+    return await this.vault.adapter.readBinary(resolvedPath);
   }
 
   override supportsChunkedRead(): boolean {
@@ -206,7 +215,8 @@ export class FakeFsLocal extends FakeFs {
     if (totalSize === 0) {
       return;
     }
-    const resourceUrl = this.vault.adapter.getResourcePath(key);
+    const resolvedKey = await resolveAdapterPath(this.vault, key);
+    const resourceUrl = this.vault.adapter.getResourcePath(resolvedKey);
     const resp = await fetch(resourceUrl);
     if (!resp.ok) {
       throw new Error(
@@ -267,7 +277,8 @@ export class FakeFsLocal extends FakeFs {
     mtime: number,
     ctime: number
   ): Promise<Entity> {
-    await mkdirpInVault(key, this.vault);
+    const targetKey = await resolveWriteAdapterPath(this.vault, key);
+    await mkdirpInVault(targetKey, this.vault);
     const tempDir = ".trash";
     if (!(await this.vault.adapter.exists(tempDir))) {
       await this.vault.adapter.mkdir(tempDir);
@@ -324,15 +335,15 @@ export class FakeFsLocal extends FakeFs {
         );
       }
 
-      if (await this.vault.adapter.exists(key)) {
+      if (await this.vault.adapter.exists(targetKey)) {
         if (typeof this.vault.adapter.remove === "function") {
-          await this.vault.adapter.remove(key);
+          await this.vault.adapter.remove(targetKey);
         } else {
-          await this.vault.adapter.trashLocal(key);
+          await this.vault.adapter.trashLocal(targetKey);
         }
       }
-      await this.vault.adapter.rename(tempPath, key);
-      return await this.stat(key);
+      await this.vault.adapter.rename(tempPath, targetKey);
+      return await this.stat(key.normalize("NFC"));
     } catch (err) {
       await removeTempBestEffort();
       throw err;
@@ -340,7 +351,9 @@ export class FakeFsLocal extends FakeFs {
   }
 
   async rename(key1: string, key2: string): Promise<void> {
-    return await this.vault.adapter.rename(key1, key2);
+    const resolvedSrc = await resolveAdapterPath(this.vault, key1);
+    const resolvedDst = await resolveWriteAdapterPath(this.vault, key2);
+    return await this.vault.adapter.rename(resolvedSrc, resolvedDst);
   }
 
   async appendFile(
@@ -349,19 +362,20 @@ export class FakeFsLocal extends FakeFs {
     mtime?: number,
     ctime?: number
   ): Promise<void> {
+    const targetKey = await resolveWriteAdapterPath(this.vault, key);
     if (typeof this.vault.adapter.appendBinary === "function") {
-      await this.vault.adapter.appendBinary(key, chunk, {
+      await this.vault.adapter.appendBinary(targetKey, chunk, {
         mtime,
         ctime,
       });
     } else {
-      const existing = (await this.vault.adapter.exists(key))
-        ? await this.vault.adapter.readBinary(key)
+      const existing = (await this.vault.adapter.exists(targetKey))
+        ? await this.vault.adapter.readBinary(targetKey)
         : new ArrayBuffer(0);
       const merged = new Uint8Array(existing.byteLength + chunk.byteLength);
       merged.set(new Uint8Array(existing), 0);
       merged.set(new Uint8Array(chunk), existing.byteLength);
-      await this.vault.adapter.writeBinary(key, merged.buffer, {
+      await this.vault.adapter.writeBinary(targetKey, merged.buffer, {
         mtime,
         ctime,
       });
@@ -370,20 +384,22 @@ export class FakeFsLocal extends FakeFs {
 
   async rm(key: string): Promise<void> {
     const cleanPath = key.replace(/\/+$/, "");
+    const resolvedKey = await resolveAdapterPath(this.vault, key);
     const abstractFile =
       cleanPath !== "" ? this.vault.getAbstractFileByPath(cleanPath) : null;
     if (this.deleteToWhere === "obsidian") {
-      await this.vault.adapter.trashLocal(key);
+      await this.vault.adapter.trashLocal(resolvedKey);
     } else {
-      // "system" — try OS trash first, then Obsidian FileManager.trashFile (@since 1.6.6), then .trash
-      if (!(await this.vault.adapter.trashSystem(key))) {
+      // "system" — try OS trash first, then Obsidian FileManager.trashFile (@since 1.6.6), then .trash fallback
+      if (!(await this.vault.adapter.trashSystem(resolvedKey))) {
         if (
           abstractFile !== null &&
           typeof this.fileManager?.trashFile === "function"
         ) {
           await this.fileManager.trashFile(abstractFile);
-        } else {
-          await this.vault.adapter.trashLocal(key);
+        }
+        if (await this.vault.adapter.exists(resolvedKey)) {
+          await this.vault.adapter.trashLocal(resolvedKey);
         }
       }
     }

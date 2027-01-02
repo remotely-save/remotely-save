@@ -1,4 +1,4 @@
-name: Obsidian Desktop E2E
+name: Obsidian Desktop & Real Servers E2E
 
 on:
   push:
@@ -7,14 +7,27 @@ on:
     branches: [master]
   workflow_dispatch:
 
+# Cancel superseded PR runs to conserve GitHub Actions Free Tier minutes
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   obsidian-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: env-for-buildci
 
     env:
       OBSIDIAN_VERSION: "1.16.2"
+      VERSITYGW_VERSION: "1.12.0"
+      DUFS_VERSION: "0.49.0"
+      RCLONE_VERSION: "1.76.1"
+      NEXTCLOUD_IMAGE: "nextcloud:31-apache"
+      NEXTCLOUD_URL: "http://127.0.0.1:8088"
+      NEXTCLOUD_USER: "rse2e"
+      NEXTCLOUD_PASSWORD: "P@ss$w0rd!§é2027"
+      RS_E2E_BIN_DIR: ${{ runner.temp }}/rs-e2e-bins
       DROPBOX_APP_KEY: ${{secrets.DROPBOX_APP_KEY}}
       ONEDRIVE_CLIENT_ID: ${{secrets.ONEDRIVE_CLIENT_ID}}
       ONEDRIVE_AUTHORITY: ${{secrets.ONEDRIVE_AUTHORITY}}
@@ -42,6 +55,18 @@ jobs:
         with:
           node-version: "26.x"
 
+      - name: Start Real Nextcloud Server (${{ env.NEXTCLOUD_IMAGE }}) in Background
+        run: |
+          docker run -d --name nextcloud-e2e \
+            -p 127.0.0.1:8088:80 \
+            -e SQLITE_DATABASE=nextcloud \
+            -e NEXTCLOUD_ADMIN_USER=ncadmin \
+            -e NEXTCLOUD_ADMIN_PASSWORD=AdminInitPass2027! \
+            -e NEXTCLOUD_TRUSTED_DOMAINS="localhost 127.0.0.1 127.0.0.1:8088" \
+            -e PHP_UPLOAD_LIMIT=12M \
+            -e PHP_MEMORY_LIMIT=512M \
+            "$NEXTCLOUD_IMAGE"
+
       - name: Cache Obsidian Desktop .deb
         id: cache_obsidian
         uses: actions/cache@v6
@@ -49,20 +74,71 @@ jobs:
           path: /tmp/obsidian-deb-cache
           key: ${{ runner.os }}-obsidian-deb-${{ env.OBSIDIAN_VERSION }}
 
-      - name: Install Obsidian Desktop v${{ env.OBSIDIAN_VERSION }} & Xvfb
+      - name: Cache Open-Source E2E Binaries (VersityGW, Dufs, Official RClone)
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/rs-e2e-bins
+          key: ${{ runner.os }}-e2e-oss-bins-vgw${{ env.VERSITYGW_VERSION }}-dufs${{ env.DUFS_VERSION }}-rclone${{ env.RCLONE_VERSION }}
+
+      - name: Install Obsidian Desktop, Xvfb, Redis & Webdis (without starting background daemons)
         run: |
-          mkdir -p /tmp/obsidian-deb-cache
+          mkdir -p /tmp/obsidian-deb-cache "$RS_E2E_BIN_DIR"
           DEB_PATH="/tmp/obsidian-deb-cache/obsidian_${OBSIDIAN_VERSION}_amd64.deb"
           if [ ! -f "$DEB_PATH" ]; then
             curl -fL "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian_${OBSIDIAN_VERSION}_amd64.deb" -o "$DEB_PATH"
           fi
-          sudo apt-get update
-          sudo apt-get install -y xvfb "$DEB_PATH"
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb redis-server webdis "$DEB_PATH" </dev/null
+          sudo rm -f /usr/sbin/policy-rc.d
 
       - name: Install dependencies & build production plugin bundle
         run: |
           npm install
           npm run build
 
+      - name: Run 18-Cell Real Servers (VersityGW S3 + Dufs WebDAV + Webdis/Redis) & Official RClone CLI Matrix E2E
+        run: npm run test:e2e:servers
+
+      - name: Run Real Obsidian Desktop E2E against VersityGW S3, Dufs WebDAV, Webdis & Official RClone CLI
+        run: npm run test:e2e:obsidian
+
       - name: Run 52 MiB Plaintext & RClone Streaming Sync inside Real Obsidian Desktop
         run: xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" node tests/static_assets/runObsidianDesktopE2E.mjs
+
+      - name: Run Encrypted Sync, Smart Conflict & iOS Self-Healing inside Real Obsidian Desktop
+        run: npm run test:e2e:encrypted
+
+      - name: Provision Real Nextcloud WebDAV User & Run Nextcloud Chunked Streaming E2E
+        env:
+          REQUIRE_RCLONE_CLI: "true"
+          RCLONE_BIN: ${{ runner.temp }}/rs-e2e-bins/rclone
+        run: |
+          echo "Waiting for Nextcloud auto-installation (/status.php)..."
+          INSTALLED=0
+          for i in $(seq 1 90); do
+            if curl -fsS "$NEXTCLOUD_URL/status.php" | grep -q '"installed":true'; then
+              INSTALLED=1
+              echo "Nextcloud ready after ${i} checks."
+              break
+            fi
+            sleep 2
+          done
+          if [ "$INSTALLED" -ne 1 ]; then
+            docker logs nextcloud-e2e || true
+            exit 1
+          fi
+          curl -fsS "$NEXTCLOUD_URL/status.php"
+
+          docker exec -u www-data nextcloud-e2e php occ config:system:set skeletondirectory --value=""
+          docker exec -u www-data nextcloud-e2e php occ config:system:set auth.bruteforce.protection.enabled --type=boolean --value=false
+          docker exec -u www-data nextcloud-e2e php occ config:system:set ratelimit.protection.enabled --type=boolean --value=false
+          docker exec -e OC_PASS="$NEXTCLOUD_PASSWORD" -u www-data nextcloud-e2e \
+            php occ user:add --password-from-env --display-name="Remotely Save E2E" "$NEXTCLOUD_USER"
+
+          npm run test:e2e:nextcloud
+
+      - name: Dump Nextcloud container logs on failure
+        if: failure()
+        run: docker logs --tail 200 nextcloud-e2e || true

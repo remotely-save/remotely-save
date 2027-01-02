@@ -8,10 +8,25 @@ export const upsertFileContentHistoryByVaultAndProfile = async (
   prevSync: Entity,
   prevContent: ArrayBuffer
 ) => {
+  const rawKey = prevSync.key!;
+  const canonicalKey = rawKey.normalize("NFC");
   await db.fileContentHistoryTbl.setItem(
-    `${vaultRandomID}\t${profileID}\t${prevSync.key}`,
+    `${vaultRandomID}\t${profileID}\t${canonicalKey}`,
     prevContent
   );
+  if (/[^\u0000-\u007f]/.test(canonicalKey)) {
+    const nfdKey = canonicalKey.normalize("NFD");
+    if (nfdKey !== canonicalKey) {
+      await db.fileContentHistoryTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${nfdKey}`
+      );
+    }
+    if (rawKey !== canonicalKey && rawKey !== nfdKey) {
+      await db.fileContentHistoryTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${rawKey}`
+      );
+    }
+  }
 };
 
 export const getFileContentHistoryByVaultAndProfile = async (
@@ -20,9 +35,22 @@ export const getFileContentHistoryByVaultAndProfile = async (
   profileID: string,
   prevSync: Entity
 ) => {
-  return (await db.fileContentHistoryTbl.getItem(
-    `${vaultRandomID}\t${profileID}\t${prevSync.key}`
+  const key = prevSync.key!;
+  const direct = (await db.fileContentHistoryTbl.getItem(
+    `${vaultRandomID}\t${profileID}\t${key}`
   )) as ArrayBuffer | null | undefined;
+  if (direct !== null && direct !== undefined) {
+    return direct;
+  }
+  if (/[^\u0000-\u007f]/.test(key)) {
+    const nfdKey = key.normalize("NFD");
+    if (nfdKey !== key) {
+      return (await db.fileContentHistoryTbl.getItem(
+        `${vaultRandomID}\t${profileID}\t${nfdKey}`
+      )) as ArrayBuffer | null | undefined;
+    }
+  }
+  return direct;
 };
 
 export const clearFileContentHistoryByVaultAndProfile = async (
@@ -34,6 +62,20 @@ export const clearFileContentHistoryByVaultAndProfile = async (
   await db.fileContentHistoryTbl.removeItem(
     `${vaultRandomID}\t${profileID}\t${key}`
   );
+  if (/[^\u0000-\u007f]/.test(key)) {
+    const nfcKey = key.normalize("NFC");
+    if (nfcKey !== key) {
+      await db.fileContentHistoryTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${nfcKey}`
+      );
+    }
+    const nfdKey = key.normalize("NFD");
+    if (nfdKey !== key && nfdKey !== nfcKey) {
+      await db.fileContentHistoryTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${nfdKey}`
+      );
+    }
+  }
 };
 
 export const clearAllFileContentHistoryByVault = async (

@@ -25,6 +25,44 @@ const RCLONE_BLOCK_DATA_SIZE = 64 * 1024; // 65,536
 const RCLONE_BLOCK_SIZE = 16 + RCLONE_BLOCK_DATA_SIZE; // 65,552
 const RCLONE_BLOCKS_PER_STREAM_BATCH = 80; // 80 * 64 KiB = 5 MiB
 
+// Official Go rclone backend/crypt/cipher.go decryptSegment validation:
+// Rejects invalid UTF-8 replacement chars (\uFFFD from non-fatal TextDecoder) and C0/C1 control chars.
+const RCLONE_INVALID_DECRYPTED_NAME_REGEX =
+  /[\u0000-\u001f\u007f-\u009f\ufffd]/;
+
+function toWorkerError(error: unknown, fallback: string): Error {
+  if (error instanceof Error) {
+    return error;
+  }
+  if (typeof error === "string" && error !== "") {
+    return new Error(error);
+  }
+  return new Error(fallback);
+}
+
+function isValidRCloneDecryptedName(
+  inputName: string,
+  outputName: string
+): boolean {
+  if (inputName !== "" && outputName === "") {
+    return false;
+  }
+  if (RCLONE_INVALID_DECRYPTED_NAME_REGEX.test(outputName)) {
+    return false;
+  }
+  const inputSegs = inputName.split("/");
+  const outputSegs = outputName.split("/");
+  if (inputSegs.length !== outputSegs.length) {
+    return false;
+  }
+  for (let i = 0; i < inputSegs.length; ++i) {
+    if ((inputSegs[i] === "") !== (outputSegs[i] === "")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class CipherRclone {
   readonly password: string;
   readonly cipher: CipherRCloneCryptPack;
@@ -71,13 +109,13 @@ export class CipherRclone {
 
           channel.port2.onmessage = (event) => {
             // console.debug("main: receiving msg in prepare");
-            const { status } = event.data as RecvMsg;
+            const { status, error } = event.data as RecvMsg;
             if (status === "ok") {
               // console.debug("main: receiving init ok in prepare");
               this.init = true;
               resolve(); // return the class object itself
             } else {
-              reject("error after prepareByCallingWorker");
+              reject(toWorkerError(error, "error after prepareByCallingWorker"));
             }
           };
 
@@ -115,9 +153,18 @@ export class CipherRclone {
 
       channel.port2.onmessage = (event) => {
         // console.debug("main: receiving msg in encryptNameByCallingWorker");
-        const { outputName } = event.data as RecvMsg;
-        if (outputName === undefined) {
-          reject("unknown outputName after encryptNameByCallingWorker");
+        const { outputName, status, error } = event.data as RecvMsg;
+        if (status === "error") {
+          reject(
+            toWorkerError(
+              error,
+              `error in encryptNameByCallingWorker for ${inputName}`
+            )
+          );
+        } else if (outputName === undefined) {
+          reject(
+            new Error("unknown outputName after encryptNameByCallingWorker")
+          );
         } else {
           resolve(outputName);
         }
@@ -148,16 +195,27 @@ export class CipherRclone {
 
       channel.port2.onmessage = (event) => {
         // console.debug("main: receiving msg in decryptNameByCallingWorker");
-        const { outputName, status } = event.data as RecvMsg;
+        const { outputName, status, error } = event.data as RecvMsg;
 
         if (status === "error") {
-          reject("error");
+          reject(
+            toWorkerError(
+              error,
+              `cannot decrypt rclone filename: ${inputName}`
+            )
+          );
+        } else if (outputName === undefined) {
+          reject(
+            new Error("unknown outputName after decryptNameByCallingWorker")
+          );
+        } else if (!isValidRCloneDecryptedName(inputName, outputName)) {
+          reject(
+            new Error(
+              `bad rclone filename decryption (invalid UTF-8 or control chars): ${inputName}`
+            )
+          );
         } else {
-          if (outputName === undefined) {
-            reject("unknown outputName after decryptNameByCallingWorker");
-          } else {
-            resolve(outputName);
-          }
+          resolve(outputName);
         }
       };
 
@@ -192,9 +250,11 @@ export class CipherRclone {
         // console.debug("main: receiving msg in encryptContentByCallingWorker");
         const { outputContent, status, error } = event.data as RecvMsg;
         if (status === "error") {
-          reject(error ?? new Error("error in encryptContentByCallingWorker"));
+          reject(toWorkerError(error, "error in encryptContentByCallingWorker"));
         } else if (outputContent === undefined) {
-          reject("unknown outputContent after encryptContentByCallingWorker");
+          reject(
+            new Error("unknown outputContent after encryptContentByCallingWorker")
+          );
         } else {
           resolve(outputContent);
         }
@@ -343,16 +403,20 @@ export class CipherRclone {
 
       channel.port2.onmessage = (event) => {
         // console.debug("main: receiving msg in decryptContentByCallingWorker");
-        const { outputContent, status } = event.data as RecvMsg;
+        const { outputContent, status, error } = event.data as RecvMsg;
 
         if (status === "error") {
-          reject("error");
+          reject(
+            toWorkerError(error, "error in decryptContentByCallingWorker")
+          );
+        } else if (outputContent === undefined) {
+          reject(
+            new Error(
+              "unknown outputContent after decryptContentByCallingWorker"
+            )
+          );
         } else {
-          if (outputContent === undefined) {
-            reject("unknown outputContent after decryptContentByCallingWorker");
-          } else {
-            resolve(outputContent);
-          }
+          resolve(outputContent);
         }
       };
 

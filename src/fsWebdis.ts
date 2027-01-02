@@ -6,9 +6,32 @@ import {
   type SaveConfigFunc,
   type WebdisConfig,
 } from "./baseTypes";
-import { FakeFs } from "./fsAll";
+import {
+  DEFAULT_STREAM_CHUNK_SIZE,
+  FakeFs,
+  rechunkAsyncIterable,
+} from "./fsAll";
+import { bufferToArrayBuffer } from "./misc";
 
 export { DEFAULT_WEBDIS_CONFIG } from "./baseTypes";
+
+const normalizeWebdisBaseDir = (dir: string) =>
+  dir
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/\/+/g, "/");
+
+const escapeRedisGlob = (pattern: string) =>
+  pattern.replace(/([*?[\]\\])/g, "\\$1");
+
+const encodeBasicAuthUtf8 = (username: string, password: string): string => {
+  const utf8Bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = "";
+  for (let i = 0; i < utf8Bytes.length; i += 1) {
+    binary += String.fromCharCode(utf8Bytes[i]);
+  }
+  return btoa(binary);
+};
 
 const getWebdisPath = (fileOrFolderPath: string, remoteBaseDir: string) => {
   let key = fileOrFolderPath;
@@ -27,8 +50,12 @@ const getWebdisPath = (fileOrFolderPath: string, remoteBaseDir: string) => {
 };
 
 export const getOrigPath = (fullKey: string, remoteBaseDir: string) => {
-  const fullKeyDecoded = decodeURIComponent(fullKey);
-  const prefix = `rs:fs:v1:${remoteBaseDir}/`;
+  const normalizedBase = normalizeWebdisBaseDir(remoteBaseDir);
+  const prefix = `rs:fs:v1:${normalizedBase}/`;
+  let fullKeyDecoded = fullKey;
+  if (!fullKeyDecoded.startsWith(prefix)) {
+    fullKeyDecoded = decodeURIComponent(fullKey);
+  }
   // console.debug(`prefix=${prefix}`);
   const suffix1 = ":meta";
   const suffix2 = ":content";
@@ -62,7 +89,9 @@ export class FakeFsWebdis extends FakeFs {
     super();
     this.kind = "webdis";
     this.webdisConfig = webdisConfig;
-    this.remoteBaseDir = this.webdisConfig.remoteBaseDir || vaultName || "";
+    this.remoteBaseDir = normalizeWebdisBaseDir(
+      this.webdisConfig.remoteBaseDir || vaultName || ""
+    );
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
   }
 
@@ -90,16 +119,17 @@ export class FakeFsWebdis extends FakeFs {
 
     const username = this.webdisConfig.username ?? "";
     const password = this.webdisConfig.password ?? "";
+    let rsp: Response;
     if (username !== "" && password !== "") {
-      return await fetch(fullUrl, {
+      rsp = await fetch(fullUrl, {
         method: method,
         headers: {
-          Authorization: "Basic " + btoa(username + ":" + password),
+          Authorization: `Basic ${encodeBasicAuthUtf8(username, password)}`,
         },
         body: content,
       });
     } else if (username === "" && password === "") {
-      return await fetch(fullUrl, {
+      rsp = await fetch(fullUrl, {
         method: method,
         body: content,
       });
@@ -108,16 +138,25 @@ export class FakeFsWebdis extends FakeFs {
         `your username and password should both be empty or not empty!`
       );
     }
+    if (!rsp.ok) {
+      throw Error(
+        `Webdis request ${method} /${urlPath.split("/")[0]} failed with HTTP ${rsp.status}`
+      );
+    }
+    return rsp;
   }
 
   async walk(): Promise<Entity[]> {
     let cursor = "0";
     const res: Entity[] = [];
+    const matchPrefix = encodeURIComponent(
+      `${escapeRedisGlob(this.remoteBaseDir)}/`
+    );
     do {
-      const command = `SCAN/${cursor}/MATCH/rs:fs:v1:${encodeURIComponent(this.remoteBaseDir + "/")}*:meta/COUNT/1000`;
+      const command = `SCAN/${cursor}/MATCH/rs:fs:v1:${matchPrefix}*:meta/COUNT/1000`;
       const rsp = (await (await this._fetchCommand("GET", command)).json())[
         "SCAN"
-      ];
+      ] as [string, string[]];
       // console.debug(rsp);
       cursor = rsp[0];
       for (const fullKeyWithMeta of rsp[1]) {
@@ -133,10 +172,13 @@ export class FakeFsWebdis extends FakeFs {
   async walkPartial(): Promise<Entity[]> {
     let cursor = "0";
     const res: Entity[] = [];
-    const command = `SCAN/${cursor}/MATCH/rs:fs:v1:${encodeURIComponent(this.remoteBaseDir + "/")}*:meta/COUNT/10`; // fewer keys
+    const matchPrefix = encodeURIComponent(
+      `${escapeRedisGlob(this.remoteBaseDir)}/`
+    );
+    const command = `SCAN/${cursor}/MATCH/rs:fs:v1:${matchPrefix}*:meta/COUNT/10`; // fewer keys
     const rsp = (await (await this._fetchCommand("GET", command)).json())[
       "SCAN"
-    ];
+    ] as [string, string[]];
     // console.debug(rsp);
     cursor = rsp[0];
     for (const fullKeyWithMeta of rsp[1]) {
@@ -159,20 +201,29 @@ export class FakeFsWebdis extends FakeFs {
     const command = `HGETALL/${key}:meta`;
     const rsp = (await (await this._fetchCommand("GET", command)).json())[
       "HGETALL"
-    ];
+    ] as Record<string, string>;
     // console.debug(`rsp: ${JSON.stringify(rsp, null, 2)}`);
     if (isEqual(rsp, {})) {
       // empty!
       throw Error(`key ${key} doesn't exist!`);
     }
     const realKey = getOrigPath(key, this.remoteBaseDir);
+    const parsedMtime =
+      rsp["mtime"] !== undefined ? Number.parseInt(rsp["mtime"], 10) : undefined;
+    const safeMtime =
+      parsedMtime !== undefined && !Number.isNaN(parsedMtime)
+        ? parsedMtime
+        : undefined;
+    const parsedSize =
+      rsp["size"] !== undefined ? Number.parseInt(rsp["size"], 10) : 0;
+    const safeSize = !Number.isNaN(parsedSize) ? parsedSize : 0;
     return {
       key: realKey,
       keyRaw: realKey,
-      mtimeCli: Number.parseInt(rsp["mtime"]),
-      mtimeSvr: Number.parseInt(rsp["mtime"]),
-      size: Number.parseInt(rsp["size"]),
-      sizeRaw: Number.parseInt(rsp["size"]),
+      mtimeCli: safeMtime,
+      mtimeSvr: safeMtime,
+      size: safeSize,
+      sizeRaw: safeSize,
     };
   }
 
@@ -184,9 +235,7 @@ export class FakeFsWebdis extends FakeFs {
     if (ctime !== undefined && ctime !== 0) {
       command = `${command}/ctime/${ctime}`;
     }
-    const rsp = (await (await this._fetchCommand("GET", command)).json())[
-      "HSET"
-    ];
+    await (await this._fetchCommand("GET", command)).json();
     return await this.stat(key);
   }
 
@@ -198,6 +247,22 @@ export class FakeFsWebdis extends FakeFs {
   ): Promise<Entity> {
     const fullKey = getWebdisPath(key, this.remoteBaseDir);
 
+    // content first so metadata never points to stale/missing payload
+    const setJson = (
+      content.byteLength === 0
+        ? await (
+            await this._fetchCommand("GET", `SET/${fullKey}:content/`)
+          ).json()
+        : await (
+            await this._fetchCommand("PUT", `SET/${fullKey}:content`, content)
+          ).json()
+    ) as { SET?: [boolean, string] };
+    if (Array.isArray(setJson?.["SET"]) && setJson["SET"][0] === false) {
+      throw Error(
+        `Webdis SET failed for ${key}: ${String(setJson["SET"][1] ?? "unknown error")}`
+      );
+    }
+
     // meta
     let command1 = `HSET/${fullKey}:meta/size/${content.byteLength}`;
     if (mtime !== undefined && mtime !== 0) {
@@ -206,15 +271,7 @@ export class FakeFsWebdis extends FakeFs {
     if (ctime !== undefined && ctime !== 0) {
       command1 = `${command1}/ctime/${ctime}`;
     }
-    const rsp1 = (await (await this._fetchCommand("GET", command1)).json())[
-      "HSET"
-    ];
-
-    // content
-    const command2 = `SET/${fullKey}:content`;
-    const rsp2 = (
-      await (await this._fetchCommand("PUT", command2, content)).json()
-    )["SET"];
+    await (await this._fetchCommand("GET", command1)).json();
 
     // fetch meta
     return await this.stat(key);
@@ -227,13 +284,132 @@ export class FakeFsWebdis extends FakeFs {
     return rsp;
   }
 
+  override supportsChunkedWrite(): boolean {
+    return true;
+  }
+
+  override supportsChunkedRead(): boolean {
+    return true;
+  }
+
+  override async writeFileStream(
+    key: string,
+    chunks: AsyncIterable<Uint8Array>,
+    totalSize: number,
+    mtime: number,
+    ctime: number
+  ): Promise<Entity> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call writeFileStream on ${key}`);
+    }
+    const fullKey = getWebdisPath(key, this.remoteBaseDir);
+    const tempSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const tempContentKey = `${fullKey}:tmp:${tempSuffix}`;
+
+    try {
+      let uploadedBytes = 0;
+      for await (const chunkBuf of rechunkAsyncIterable(
+        chunks,
+        DEFAULT_STREAM_CHUNK_SIZE
+      )) {
+        if (chunkBuf.byteLength === 0) {
+          continue;
+        }
+        const appJson = (await (
+          await this._fetchCommand(
+            "PUT",
+            `APPEND/${tempContentKey}`,
+            bufferToArrayBuffer(chunkBuf)
+          )
+        ).json()) as { APPEND?: number };
+        if (typeof appJson?.["APPEND"] !== "number") {
+          throw Error(
+            `Webdis APPEND failed for ${key}: ${JSON.stringify(appJson)}`
+          );
+        }
+        uploadedBytes += chunkBuf.byteLength;
+      }
+
+      if (uploadedBytes === 0) {
+        const setJson = (await (
+          await this._fetchCommand("GET", `SET/${tempContentKey}/`)
+        ).json()) as { SET?: [boolean, string] };
+        if (Array.isArray(setJson?.["SET"]) && setJson["SET"][0] === false) {
+          throw Error(`Webdis empty SET failed for ${key}`);
+        }
+      }
+
+      if (uploadedBytes !== totalSize) {
+        throw Error(
+          `Webdis chunked size mismatch for ${key}: expected ${totalSize}, got ${uploadedBytes}`
+        );
+      }
+
+      const renJson = (await (
+        await this._fetchCommand(
+          "PUT",
+          `RENAME/${tempContentKey}/${fullKey}:content`
+        )
+      ).json()) as { RENAME?: [boolean, string] };
+      if (Array.isArray(renJson?.["RENAME"]) && renJson["RENAME"][0] === false) {
+        throw Error(
+          `Webdis RENAME failed for ${key}: ${String(renJson["RENAME"][1] ?? "")}`
+        );
+      }
+
+      let metaCmd = `HSET/${fullKey}:meta/size/${totalSize}`;
+      if (mtime !== undefined && mtime !== 0) {
+        metaCmd = `${metaCmd}/mtime/${mtime}`;
+      }
+      if (ctime !== undefined && ctime !== 0) {
+        metaCmd = `${metaCmd}/ctime/${ctime}`;
+      }
+      await (await this._fetchCommand("GET", metaCmd)).json();
+
+      return await this.stat(key);
+    } catch (err) {
+      try {
+        await this._fetchCommand("PUT", `DEL/${tempContentKey}`);
+      } catch {
+        // best-effort cleanup
+      }
+      throw err;
+    }
+  }
+
+  override async *readFileChunks(
+    key: string,
+    totalSize: number,
+    chunkSize: number = DEFAULT_STREAM_CHUNK_SIZE
+  ): AsyncGenerator<Uint8Array> {
+    if (key.endsWith("/")) {
+      throw Error(`you should not call readFileChunks on ${key}`);
+    }
+    if (totalSize === 0) {
+      return;
+    }
+    const fullKey = getWebdisPath(key, this.remoteBaseDir);
+    let offset = 0;
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize) - 1;
+      const command = `GETRANGE/${fullKey}:content/${offset}/${end}?type=${DEFAULT_CONTENT_TYPE}`;
+      const ab = await (await this._fetchCommand("GET", command)).arrayBuffer();
+      const arr = new Uint8Array(ab);
+      if (arr.byteLength === 0) {
+        throw Error(`Webdis GETRANGE returned 0 bytes for ${key}`);
+      }
+      yield arr;
+      offset += arr.byteLength;
+    }
+  }
+
   async rename(key1: string, key2: string): Promise<void> {
     const fullKey1 = getWebdisPath(key1, this.remoteBaseDir);
     const fullKey2 = getWebdisPath(key2, this.remoteBaseDir);
     const commandContent = `RENAME/${fullKey1}:content/${fullKey2}:content`;
-    await this._fetchCommand("POST", commandContent);
+    await this._fetchCommand("PUT", commandContent);
     const commandMeta = `RENAME/${fullKey1}:meta/${fullKey2}:meta`;
-    await this._fetchCommand("POST", commandMeta);
+    await this._fetchCommand("PUT", commandMeta);
   }
 
   async rm(key: string): Promise<void> {

@@ -4,6 +4,7 @@ import { getReasonPhrase } from "http-status-codes/build/cjs/utils-functions";
 import chunk from "lodash/chunk";
 import cloneDeep from "lodash/cloneDeep";
 import flatten from "lodash/flatten";
+import { nanoid } from "nanoid";
 import { Platform, type RequestUrlParam, requestUrl } from "obsidian";
 import {
   AuthType,
@@ -194,60 +195,150 @@ if (VALID_REQURL) {
 
 export { DEFAULT_WEBDAV_CONFIG } from "./baseTypes";
 
+const normalizeWebdavBaseDir = (dir: string) =>
+  dir
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/\/+/g, "/");
+
 const getWebdavPath = (fileOrFolderPath: string, remoteBaseDir: string) => {
+  const basePrefix = remoteBaseDir === "" ? "" : `/${remoteBaseDir}`;
   let key = fileOrFolderPath;
   if (fileOrFolderPath === "/" || fileOrFolderPath === "") {
     // special
-    key = `/${remoteBaseDir}/`;
+    key = `${basePrefix}/`;
   } else if (fileOrFolderPath.startsWith("/")) {
     console.warn(
       `why the path ${fileOrFolderPath} starts with '/'? but we just go on.`
     );
-    key = `/${remoteBaseDir}${fileOrFolderPath}`;
+    key = `${basePrefix}${fileOrFolderPath}`;
   } else {
-    key = `/${remoteBaseDir}/${fileOrFolderPath}`;
+    key = `${basePrefix}/${fileOrFolderPath}`;
   }
   return key;
 };
 
 /**
  * sometimes the path startswith /../../......
- * we want to make sure the path is compatible
+ * we want to make sure the path is compatible, including when webdav-client's
+ * `relative(decodeURIComponent(serverBase), decodeURIComponent(href))` emits
+ * `/../<baseSegment>/...` due to NFC vs. NFD differences between the configured
+ * server URL and Nextcloud/SabreDAV's NFC-normalized `<d:href>` (#1054).
  */
-const stripLeadingPath = (x: string) => {
+const stripLeadingPath = (x: string, serverBasePath?: string) => {
   let y = x;
+  let upCount = 0;
+  while (y === "/.." || y.startsWith("/../")) {
+    y = y.slice("/..".length);
+    upCount += 1;
+  }
+  if (upCount > 0 && serverBasePath) {
+    const baseSegs = serverBasePath
+      .split("/")
+      .filter((s) => s !== "")
+      .map((s) => s.normalize("NFC"));
+    const ySegs = y.split("/").filter((s) => s !== "");
+    if (upCount <= baseSegs.length && ySegs.length >= upCount) {
+      const expectedTail = baseSegs.slice(baseSegs.length - upCount);
+      const actualHead = ySegs.slice(0, upCount).map((s) => s.normalize("NFC"));
+      if (expectedTail.every((seg, idx) => seg === actualHead[idx])) {
+        const rest = ySegs.slice(upCount).join("/");
+        return rest === "" ? "/" : `/${rest}`;
+      }
+    }
+  }
   while (y.startsWith("/..")) {
     y = y.slice("/..".length);
   }
-  return y;
+  return y === "" ? "/" : y;
 };
 
-const getNormPath = (fileOrFolderPath: string, remoteBaseDir: string) => {
-  const strippedFileOrFolderPath = stripLeadingPath(fileOrFolderPath);
+const getDecodedServerBasePath = (address: string): string => {
+  try {
+    return decodeURIComponent(new URL(address).pathname);
+  } catch {
+    return "";
+  }
+};
+
+const getNormPath = (
+  fileOrFolderPath: string,
+  remoteBaseDir: string,
+  serverBasePath?: string
+) => {
+  const strippedFileOrFolderPath = stripLeadingPath(
+    fileOrFolderPath,
+    serverBasePath
+  );
+  if (remoteBaseDir === "") {
+    if (!strippedFileOrFolderPath.startsWith("/")) {
+      throw Error(
+        `"${fileOrFolderPath}" after stripping doesn't starts with "/"`
+      );
+    }
+    return strippedFileOrFolderPath.slice(1);
+  }
+  if (strippedFileOrFolderPath === `/${remoteBaseDir}`) {
+    return "";
+  }
+  if (strippedFileOrFolderPath.startsWith(`/${remoteBaseDir}/`)) {
+    return strippedFileOrFolderPath.slice(`/${remoteBaseDir}/`.length);
+  }
+
+  const strippedNfc = strippedFileOrFolderPath.normalize("NFC");
+  const baseNfc = remoteBaseDir.normalize("NFC");
+  if (strippedNfc === `/${baseNfc}`) {
+    return "";
+  }
+  if (strippedNfc.startsWith(`/${baseNfc}/`)) {
+    return strippedNfc.slice(`/${baseNfc}/`.length);
+  }
+
+  throw Error(
+    `"${fileOrFolderPath}" after stripping doesn't starts with "/${remoteBaseDir}/"`
+  );
+};
+
+const fromWebdavItemToEntity = (
+  x: FileStat,
+  remoteBaseDir: string,
+  serverBasePath?: string,
+  rawWebdavPathMap?: Map<string, string>
+): Entity => {
+  const rawRelKey = getNormPath(x.filename, remoteBaseDir, serverBasePath);
+  let rawFormattedKey = rawRelKey;
   if (
-    !(
-      strippedFileOrFolderPath === `/${remoteBaseDir}` ||
-      strippedFileOrFolderPath.startsWith(`/${remoteBaseDir}/`)
-    )
+    x.type === "directory" &&
+    rawFormattedKey !== "" &&
+    !rawFormattedKey.endsWith("/")
   ) {
-    throw Error(
-      `"${fileOrFolderPath}" after stripping doesn't starts with "/${remoteBaseDir}/"`
-    );
+    rawFormattedKey = `${rawFormattedKey}/`;
   }
-  const result = strippedFileOrFolderPath.slice(`/${remoteBaseDir}/`.length);
-  return result;
-};
+  const canonicalKey = rawFormattedKey.normalize("NFC");
 
-const fromWebdavItemToEntity = (x: FileStat, remoteBaseDir: string): Entity => {
-  let key = getNormPath(x.filename, remoteBaseDir);
-
-  if (x.type === "directory" && !key.endsWith("/")) {
-    key = `${key}/`;
+  if (
+    rawWebdavPathMap !== undefined &&
+    canonicalKey !== "" &&
+    canonicalKey !== "/"
+  ) {
+    const rawServerPath = stripLeadingPath(x.filename, serverBasePath);
+    const formattedServerPath =
+      x.type === "directory" && !rawServerPath.endsWith("/")
+        ? `${rawServerPath}/`
+        : rawServerPath;
+    // Prefer exact NFC server path if both NFC and NFD exist; otherwise remember exact server path
+    if (
+      !rawWebdavPathMap.has(canonicalKey) ||
+      rawFormattedKey === canonicalKey
+    ) {
+      rawWebdavPathMap.set(canonicalKey, formattedServerPath);
+    }
   }
+
   const mtimeSvr = Date.parse(x.lastmod).valueOf();
   return {
-    key: key,
-    keyRaw: key,
+    key: canonicalKey,
+    keyRaw: canonicalKey,
     mtimeSvr: mtimeSvr,
     mtimeCli: mtimeSvr, // TODO: no universal way to set mtime in webdav
     size: x.size,
@@ -255,12 +346,67 @@ const fromWebdavItemToEntity = (x: FileStat, remoteBaseDir: string): Entity => {
   };
 };
 
+const dedupWebdavFileStatsToEntities = (
+  items: FileStat[],
+  remoteBaseDir: string,
+  serverBasePath: string,
+  rawWebdavPathMap: Map<string, string>
+): Entity[] => {
+  const byKey = new Map<string, { entity: Entity; isExactNfc: boolean }>();
+  for (const x of items) {
+    const rawRelKey = getNormPath(x.filename, remoteBaseDir, serverBasePath);
+    const rawFormatted =
+      x.type === "directory" && rawRelKey !== "" && !rawRelKey.endsWith("/")
+        ? `${rawRelKey}/`
+        : rawRelKey;
+    const canonicalKey = rawFormatted.normalize("NFC");
+    if (canonicalKey === "" || canonicalKey === "/") {
+      continue;
+    }
+    const isExactNfc = rawFormatted === canonicalKey;
+    const existing = byKey.get(canonicalKey);
+    if (existing !== undefined && existing.isExactNfc && !isExactNfc) {
+      continue;
+    }
+    const entity = fromWebdavItemToEntity(
+      x,
+      remoteBaseDir,
+      serverBasePath,
+      rawWebdavPathMap
+    );
+    byKey.set(canonicalKey, { entity, isExactNfc });
+  }
+  return [...byKey.values()].map((v) => v.entity);
+};
+
 const tryEncodeURI = (x: string) => {
-  if (x.includes("%")) {
-    // likely encoded before!
+  if (!x) {
     return x;
   }
+  if (x.includes("%")) {
+    // Encode any remaining raw whitespace or non-ASCII characters without double-encoding existing %XX sequences
+    return x.replace(/[^\u0021-\u007e]+/g, (seg) => encodeURI(seg));
+  }
   return encodeURI(x);
+};
+
+const encodeWebdavPathSegment = (seg: string): string =>
+  encodeURIComponent(seg).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+
+const buildNextcloudDestUrl = (
+  baseAddress: string,
+  remoteKey: string
+): string => {
+  const base = baseAddress.replace(/\/+$/, "");
+  const rel = remoteKey.startsWith("/") ? remoteKey : `/${remoteKey}`;
+  const encodedRel = rel
+    .split("/")
+    .map((seg) => encodeWebdavPathSegment(seg))
+    .join("/");
+  return `${base}${encodedRel}`;
 };
 
 /**
@@ -353,6 +499,7 @@ export class FakeFsWebdav extends FakeFs {
   supportSabrePartial: boolean;
   isNextcloud: boolean;
   nextcloudUploadServerAddress: string;
+  private rawWebdavPathMap: Map<string, string>;
 
   constructor(
     webdavConfig: WebdavConfig,
@@ -363,7 +510,14 @@ export class FakeFsWebdav extends FakeFs {
     this.kind = "webdav";
     this.webdavConfig = cloneDeep(webdavConfig);
     this.webdavConfig.address = tryEncodeURI(this.webdavConfig.address);
-    this.remoteBaseDir = this.webdavConfig.remoteBaseDir || vaultName || "";
+    if (this.webdavConfig.fallbackAddress) {
+      this.webdavConfig.fallbackAddress = tryEncodeURI(
+        this.webdavConfig.fallbackAddress
+      );
+    }
+    this.remoteBaseDir = normalizeWebdavBaseDir(
+      this.webdavConfig.remoteBaseDir || vaultName || ""
+    );
     this.vaultFolderExists = false;
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
 
@@ -371,6 +525,19 @@ export class FakeFsWebdav extends FakeFs {
     this.supportSabrePartial = false;
     this.isNextcloud = false;
     this.nextcloudUploadServerAddress = "";
+    this.rawWebdavPathMap = new Map<string, string>();
+  }
+
+  private _resolveWebdavPath(key: string): string {
+    if (key === "/" || key === "") {
+      return getWebdavPath(key, this.remoteBaseDir);
+    }
+    const canonicalKey = key.normalize("NFC");
+    const mapped = this.rawWebdavPathMap.get(canonicalKey);
+    if (mapped !== undefined) {
+      return mapped;
+    }
+    return getWebdavPath(canonicalKey, this.remoteBaseDir);
   }
 
   private initialization?: Promise<void>;
@@ -442,8 +609,8 @@ export class FakeFsWebdav extends FakeFs {
     this.client = this.clientForAddress(address);
 
     // check vault folder
-    if (this.vaultFolderExists) {
-      // pass
+    if (this.vaultFolderExists || this.remoteBaseDir === "") {
+      this.vaultFolderExists = true;
     } else {
       const res = await this.withRetry(
         async () => await this.client.exists(`/${this.remoteBaseDir}/`)
@@ -453,10 +620,22 @@ export class FakeFsWebdav extends FakeFs {
         this.vaultFolderExists = true;
       } else {
         console.info("remote vault folder not exists, creating");
-        await this.withRetry(
-          async () =>
-            await this.client.createDirectory(`/${this.remoteBaseDir}/`)
-        );
+        const segments = this.remoteBaseDir.split("/").filter((s) => s !== "");
+        let cumulative = "";
+        for (const seg of segments) {
+          cumulative = `${cumulative}/${seg}`;
+          const segExists = await this.withRetry(
+            async () => await this.client.exists(`${cumulative}/`)
+          );
+          if (!segExists) {
+            await this.withRetry(
+              async () =>
+                await this.client.createDirectory(`${cumulative}/`, {
+                  recursive: false,
+                })
+            );
+          }
+        }
         console.info("remote vault folder created!");
         this.vaultFolderExists = true;
       }
@@ -506,8 +685,29 @@ export class FakeFsWebdav extends FakeFs {
   };
 
   async _checkPartialSupport() {
-    const compliance = await this.withRetry(
-      async () => await this.client.getDAVCompliance(`/${this.remoteBaseDir}/`)
+    const baseDirUrl =
+      this.remoteBaseDir === "" ? "/" : `/${this.remoteBaseDir}/`;
+    const optRsp = await this.withRetry(
+      async () =>
+        (await this.client.customRequest(baseDirUrl, {
+          method: "OPTIONS",
+        })) as unknown as Response
+    );
+    const davHeader =
+      optRsp.headers?.get("DAV") ?? optRsp.headers?.get("dav") ?? "";
+    const serverHeader =
+      optRsp.headers?.get("Server") ?? optRsp.headers?.get("server") ?? "";
+    const allowHeader =
+      optRsp.headers?.get("Allow") ?? optRsp.headers?.get("allow") ?? "";
+    const compliance = {
+      compliance: davHeader.split(",").map((x) => x.trim()),
+      server: serverHeader,
+    };
+    const allowMethods = new Set(
+      allowHeader
+        .split(",")
+        .map((x) => x.trim().toUpperCase())
+        .filter((x) => x !== "")
     );
 
     for (const c of compliance.compliance) {
@@ -517,8 +717,9 @@ export class FakeFsWebdav extends FakeFs {
         this.webdavConfig.username !== "" &&
         this.webdavConfig.password !== ""
       ) {
-        // the address is parsable
-        const s = this.webdavConfig.address.split("/");
+        // the address is parsable (strip optional trailing slash first)
+        const trimmedAddr = this.webdavConfig.address.replace(/\/+$/, "");
+        const s = trimmedAddr.split("/");
         if (
           s.length > 3 &&
           s[s.length - 3] === "dav" &&
@@ -551,7 +752,10 @@ export class FakeFsWebdav extends FakeFs {
       return true;
     }
 
-    if (compliance.compliance.includes("sabredav-partialupdate")) {
+    if (
+      compliance.compliance.includes("sabredav-partialupdate") ||
+      (allowMethods.has("PATCH") && allowMethods.has("CHECKAUTH"))
+    ) {
       this.supportSabrePartial = true;
       console.debug(
         `supportSabrePartial=true, compliance=${JSON.stringify(compliance)}`
@@ -564,6 +768,10 @@ export class FakeFsWebdav extends FakeFs {
 
   async walk(): Promise<Entity[]> {
     await this._init();
+    this.rawWebdavPathMap.clear();
+    const serverBasePath = getDecodedServerBasePath(this.webdavConfig.address);
+    const normBfsDirKey = (p: string) =>
+      stripLeadingPath(p, serverBasePath).replace(/\/+$/, "").normalize("NFC");
 
     let contents = [] as FileStat[];
     if (
@@ -577,7 +785,9 @@ export class FakeFsWebdav extends FakeFs {
     ) {
       // the remote doesn't support infinity propfind,
       // we need to do a bfs here
-      const q = new Queue([`/${this.remoteBaseDir}`]);
+      const rootDir = `/${this.remoteBaseDir}`;
+      const visitedDirs = new Set<string>([normBfsDirKey(rootDir)]);
+      const q = new Queue([rootDir]);
       const CHUNK_SIZE = 10;
       while (q.length > 0) {
         const itemsToFetch: string[] = [];
@@ -589,12 +799,13 @@ export class FakeFsWebdav extends FakeFs {
         const subContents = [] as FileStat[];
         for (const singleChunk of itemsToFetchChunks) {
           const r = singleChunk.map(async (x) => {
+            const xNorm = normBfsDirKey(x);
             return this.withRetry(async () => {
               let k = (await this.client.getDirectoryContents(x, {
                 deep: false,
                 details: false /* no need for verbose details here */,
               })) as FileStat[];
-              k = k.filter((sub) => stripLeadingPath(sub.filename) !== x);
+              k = k.filter((sub) => normBfsDirKey(sub.filename) !== xNorm);
               return k;
             });
           });
@@ -618,7 +829,15 @@ export class FakeFsWebdav extends FakeFs {
           const f = subContents[i];
           contents.push(f);
           if (f.type === "directory") {
-            q.push(stripLeadingPath(f.filename));
+            const nextDir = stripLeadingPath(
+              f.filename,
+              serverBasePath
+            ).replace(/\/+$/, "");
+            const nextNorm = normBfsDirKey(nextDir);
+            if (!visitedDirs.has(nextNorm)) {
+              visitedDirs.add(nextNorm);
+              q.push(nextDir);
+            }
           }
         }
       }
@@ -635,14 +854,18 @@ export class FakeFsWebdav extends FakeFs {
       });
     }
 
-    const result = contents
-      .map((x) => fromWebdavItemToEntity(x, this.remoteBaseDir))
-      .filter((x) => x.keyRaw !== "/");
-    return result;
+    return dedupWebdavFileStatsToEntities(
+      contents,
+      this.remoteBaseDir,
+      serverBasePath,
+      this.rawWebdavPathMap
+    );
   }
 
   async walkPartial(): Promise<Entity[]> {
     await this._init();
+    const serverBasePath = getDecodedServerBasePath(this.webdavConfig.address);
+    const normRoot = `/${this.remoteBaseDir}`.replace(/\/+$/, "").normalize("NFC");
 
     const contents = await this.withRetry(async () => {
       return (await this.client.getDirectoryContents(`/${this.remoteBaseDir}`, {
@@ -650,24 +873,34 @@ export class FakeFsWebdav extends FakeFs {
         details: false /* no need for verbose details here */,
       })) as FileStat[];
     });
-    return contents
-      .map((x) => fromWebdavItemToEntity(x, this.remoteBaseDir))
-      .filter((x) => x.keyRaw !== "/");
+    const filtered = contents.filter(
+      (sub) =>
+        stripLeadingPath(sub.filename, serverBasePath)
+          .replace(/\/+$/, "")
+          .normalize("NFC") !== normRoot
+    );
+    return dedupWebdavFileStatsToEntities(
+      filtered,
+      this.remoteBaseDir,
+      serverBasePath,
+      this.rawWebdavPathMap
+    );
   }
 
   async stat(key: string): Promise<Entity> {
     await this._init();
-    const fullPath = getWebdavPath(key, this.remoteBaseDir);
+    const fullPath = this._resolveWebdavPath(key);
     return await this._statFromRoot(fullPath);
   }
 
   async _statFromRoot(key: string): Promise<Entity> {
+    const serverBasePath = getDecodedServerBasePath(this.webdavConfig.address);
     const res = await this.withRetry(async () => {
       return (await this.client.stat(key, {
         details: false,
       })) as FileStat;
     });
-    return fromWebdavItemToEntity(res, this.remoteBaseDir);
+    return fromWebdavItemToEntity(res, this.remoteBaseDir, serverBasePath);
   }
 
   async mkdir(key: string, mtime?: number, ctime?: number): Promise<Entity> {
@@ -675,7 +908,7 @@ export class FakeFsWebdav extends FakeFs {
       throw Error(`you should not call mkdir on ${key}`);
     }
     await this._init();
-    const uploadFile = getWebdavPath(key, this.remoteBaseDir);
+    const uploadFile = this._resolveWebdavPath(key);
     return await this._mkdirFromRoot(uploadFile, mtime, ctime);
   }
 
@@ -704,7 +937,7 @@ export class FakeFsWebdav extends FakeFs {
       throw Error(`you should not call writeFile on ${key}`);
     }
     await this._init();
-    const uploadFile = getWebdavPath(key, this.remoteBaseDir);
+    const uploadFile = this._resolveWebdavPath(key);
     return await this._writeFileFromRoot(
       uploadFile,
       content,
@@ -837,23 +1070,17 @@ export class FakeFsWebdav extends FakeFs {
         `key=${key} should not have tailing slash in _writeFileFromRootNextcloud`
       );
     }
-    const destUrl = `${this.webdavConfig.address}/${encodeURI(key)}`;
+    const destUrl = buildNextcloudDestUrl(this.webdavConfig.address, key);
     console.debug(`destUrl=${destUrl}`);
-
-    const getTmpFolder = (x: string) => {
-      if (x.endsWith("/")) {
-        throw Error(`file to upload by chunk should not ends with /`);
-      }
-      const y = x.split("/");
-      const z = encodeURI(`${y[y.length - 1]}`);
-      return z;
-    };
 
     const uploadServerAddress = this.nextcloudUploadServerAddress;
     console.debug(`uploadServerAddress=${uploadServerAddress}`);
-    const tmpFolderName = getTmpFolder(key);
+    const tmpFolderName = `rs-nc-${nanoid()}`;
     console.debug(`tmpFolderName=${tmpFolderName}`);
 
+    const customHeaders = parseCustomHeaders(
+      this.webdavConfig.customHeaders ?? ""
+    );
     const clientForUpload = createClient(uploadServerAddress, {
       ...buildWebdavClientAuthOptions(
         this.webdavConfig.username,
@@ -862,6 +1089,7 @@ export class FakeFsWebdav extends FakeFs {
       ),
       headers: {
         "Cache-Control": "no-cache",
+        ...customHeaders,
       },
     });
 
@@ -876,49 +1104,58 @@ export class FakeFsWebdav extends FakeFs {
     });
     console.debug(`finish creating folder`);
 
-    // upload by chunks
-    const sizePerChunk = 5 * 1024 * 1024; // 5 mb
-    const chunkRanges = splitFileSizeToChunkRanges(
-      content.byteLength,
-      sizePerChunk
-    );
-    for (let i = 0; i < chunkRanges.length; ++i) {
-      const { start, end } = chunkRanges[i];
-      const tmpFileName = `${i + 1}`.padStart(5, "0");
-      const tmpFileNameWithFolder = `${tmpFolderName}/${tmpFileName}`;
-      console.debug(
-        `start to upload chunk ${
-          i + 1
-        } to ${tmpFileNameWithFolder} with startInclusive=${start}, endInclusive=${end}`
+    try {
+      // upload by chunks
+      const sizePerChunk = 5 * 1024 * 1024; // 5 mb
+      const chunkRanges = splitFileSizeToChunkRanges(
+        content.byteLength,
+        sizePerChunk
       );
-      await this.withRetry(async () => {
-        await clientForUpload.putFileContents(
-          tmpFileNameWithFolder,
-          content.slice(start, end + 1),
-          {
-            headers: {
-              Destination: destUrl,
-              "OC-Total-Length": `${content.byteLength}`,
-            },
-          }
+      for (let i = 0; i < chunkRanges.length; ++i) {
+        const { start, end } = chunkRanges[i];
+        const tmpFileName = `${i + 1}`.padStart(5, "0");
+        const tmpFileNameWithFolder = `${tmpFolderName}/${tmpFileName}`;
+        console.debug(
+          `start to upload chunk ${
+            i + 1
+          } to ${tmpFileNameWithFolder} with startInclusive=${start}, endInclusive=${end}`
         );
-      });
-    }
-    console.debug(`finish upload all chunks`);
+        await this.withRetry(async () => {
+          await clientForUpload.putFileContents(
+            tmpFileNameWithFolder,
+            content.slice(start, end + 1),
+            {
+              headers: {
+                Destination: destUrl,
+                "OC-Total-Length": `${content.byteLength}`,
+              },
+            }
+          );
+        });
+      }
+      console.debug(`finish upload all chunks`);
 
-    // move to assemble
-    const fakeFileToMoveUrl = `${tmpFolderName}/.file`;
-    console.debug(`fakeFileToMoveUrl=${fakeFileToMoveUrl}`);
-    await this.withRetry(async () => {
-      await clientForUpload.customRequest(fakeFileToMoveUrl, {
-        method: "MOVE",
-        headers: {
-          Destination: destUrl,
-          "OC-Total-Length": `${content.byteLength}`,
-        },
+      // move to assemble
+      const fakeFileToMoveUrl = `${tmpFolderName}/.file`;
+      console.debug(`fakeFileToMoveUrl=${fakeFileToMoveUrl}`);
+      await this.withRetry(async () => {
+        await clientForUpload.customRequest(fakeFileToMoveUrl, {
+          method: "MOVE",
+          headers: {
+            Destination: destUrl,
+            "OC-Total-Length": `${content.byteLength}`,
+          },
+        });
       });
-    });
-    console.debug(`finish moving file`);
+      console.debug(`finish moving file`);
+    } catch (err) {
+      try {
+        await clientForUpload.deleteFile(tmpFolderName);
+      } catch {
+        // best-effort cleanup of incomplete Nextcloud chunk directory
+      }
+      throw err;
+    }
     // TODO: setting X-OC-Mtime
 
     // stat
@@ -1023,7 +1260,7 @@ export class FakeFsWebdav extends FakeFs {
       throw Error(`you should not call readFile on ${key}`);
     }
     await this._init();
-    const downloadFile = getWebdavPath(key, this.remoteBaseDir);
+    const downloadFile = this._resolveWebdavPath(key);
     return await this._readFileFromRoot(downloadFile);
   }
 
@@ -1061,12 +1298,17 @@ export class FakeFsWebdav extends FakeFs {
       throw Error(`you should not call writeFileStream on ${key}`);
     }
     await this._init();
-    const remoteKey = getWebdavPath(key, this.remoteBaseDir);
+    const remoteKey = this._resolveWebdavPath(key);
 
     if (this.isNextcloud) {
-      const destUrl = `${this.webdavConfig.address}/${encodeURI(remoteKey)}`;
-      const segs = remoteKey.split("/");
-      const tmpFolderName = encodeURI(`${segs[segs.length - 1]}`);
+      const destUrl = buildNextcloudDestUrl(
+        this.webdavConfig.address,
+        remoteKey
+      );
+      const tmpFolderName = `rs-nc-${nanoid()}`;
+      const customHeaders = parseCustomHeaders(
+        this.webdavConfig.customHeaders ?? ""
+      );
       const clientForUpload = createClient(this.nextcloudUploadServerAddress, {
         ...buildWebdavClientAuthOptions(
           this.webdavConfig.username,
@@ -1075,6 +1317,7 @@ export class FakeFsWebdav extends FakeFs {
         ),
         headers: {
           "Cache-Control": "no-cache",
+          ...customHeaders,
         },
       });
 
@@ -1087,47 +1330,56 @@ export class FakeFsWebdav extends FakeFs {
         } as CreateDirectoryOptions);
       });
 
-      let chunkIdx = 0;
-      let uploadedBytes = 0;
-      for await (const chunkBuf of rechunkAsyncIterable(
-        chunks,
-        DEFAULT_STREAM_CHUNK_SIZE
-      )) {
-        if (chunkBuf.byteLength === 0) {
-          continue;
+      try {
+        let chunkIdx = 0;
+        let uploadedBytes = 0;
+        for await (const chunkBuf of rechunkAsyncIterable(
+          chunks,
+          DEFAULT_STREAM_CHUNK_SIZE
+        )) {
+          if (chunkBuf.byteLength === 0) {
+            continue;
+          }
+          chunkIdx += 1;
+          const tmpFileName = `${chunkIdx}`.padStart(5, "0");
+          await this.withRetry(async () => {
+            await clientForUpload.putFileContents(
+              `${tmpFolderName}/${tmpFileName}`,
+              bufferToArrayBuffer(chunkBuf),
+              {
+                headers: {
+                  Destination: destUrl,
+                  "OC-Total-Length": `${totalSize}`,
+                },
+              }
+            );
+          });
+          uploadedBytes += chunkBuf.byteLength;
         }
-        chunkIdx += 1;
-        const tmpFileName = `${chunkIdx}`.padStart(5, "0");
-        await this.withRetry(async () => {
-          await clientForUpload.putFileContents(
-            `${tmpFolderName}/${tmpFileName}`,
-            bufferToArrayBuffer(chunkBuf),
-            {
-              headers: {
-                Destination: destUrl,
-                "OC-Total-Length": `${totalSize}`,
-              },
-            }
+
+        if (uploadedBytes !== totalSize) {
+          throw new Error(
+            `Nextcloud chunked size mismatch for ${key}: expected ${totalSize}, got ${uploadedBytes}`
           );
-        });
-        uploadedBytes += chunkBuf.byteLength;
-      }
+        }
 
-      if (uploadedBytes !== totalSize) {
-        throw new Error(
-          `Nextcloud chunked size mismatch for ${key}: expected ${totalSize}, got ${uploadedBytes}`
-        );
-      }
-
-      await this.withRetry(async () => {
-        await clientForUpload.customRequest(`${tmpFolderName}/.file`, {
-          method: "MOVE",
-          headers: {
-            Destination: destUrl,
-            "OC-Total-Length": `${totalSize}`,
-          },
+        await this.withRetry(async () => {
+          await clientForUpload.customRequest(`${tmpFolderName}/.file`, {
+            method: "MOVE",
+            headers: {
+              Destination: destUrl,
+              "OC-Total-Length": `${totalSize}`,
+            },
+          });
         });
-      });
+      } catch (err) {
+        try {
+          await clientForUpload.deleteFile(tmpFolderName);
+        } catch {
+          // best-effort cleanup of incomplete Nextcloud chunk directory
+        }
+        throw err;
+      }
 
       const entity = await this.stat(key);
       if (entity.sizeRaw !== totalSize) {
@@ -1224,7 +1476,7 @@ export class FakeFsWebdav extends FakeFs {
       return;
     }
     await this._init();
-    const downloadFile = getWebdavPath(key, this.remoteBaseDir);
+    const downloadFile = this._resolveWebdavPath(key);
     let offset = 0;
     while (offset < totalSize) {
       const end = Math.min(offset + chunkSize, totalSize) - 1;
@@ -1262,12 +1514,15 @@ export class FakeFsWebdav extends FakeFs {
     if (key1 === "/" || key2 === "/") {
       return;
     }
-    const remoteFileName1 = getWebdavPath(key1, this.remoteBaseDir);
-    const remoteFileName2 = getWebdavPath(key2, this.remoteBaseDir);
+    const remoteFileName1 = this._resolveWebdavPath(key1);
+    const canonicalKey2 = key2.normalize("NFC");
+    const remoteFileName2 = getWebdavPath(canonicalKey2, this.remoteBaseDir);
     await this._init();
     await this.withRetry(async () => {
       await this.client.moveFile(remoteFileName1, remoteFileName2);
     });
+    this.rawWebdavPathMap.delete(key1.normalize("NFC"));
+    this.rawWebdavPathMap.set(canonicalKey2, remoteFileName2);
   }
 
   async rm(key: string): Promise<void> {
@@ -1276,10 +1531,11 @@ export class FakeFsWebdav extends FakeFs {
     }
     await this._init();
     try {
-      const remoteFileName = getWebdavPath(key, this.remoteBaseDir);
+      const remoteFileName = this._resolveWebdavPath(key);
       await this.withRetry(async () => {
         await this.client.deleteFile(remoteFileName);
       });
+      this.rawWebdavPathMap.delete(key.normalize("NFC"));
       // console.info(`delete ${remoteFileName} succeeded`);
     } catch (err) {
       console.error("some error while deleting");

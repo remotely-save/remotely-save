@@ -21,14 +21,21 @@ import type { FakeFs } from "../../src/fsAll";
 import { MERGABLE_SIZE } from "./baseTypesPro";
 
 export function isMergable(a: Entity, b?: Entity) {
+  if (a?.key === undefined) {
+    return false;
+  }
   if (b !== undefined && a.key !== b.key) {
     return false;
   }
 
+  const sizeA = a.size ?? a.sizeRaw;
+  const sizeB = b !== undefined ? (b.size ?? b.sizeRaw) : 0;
+
   return (
-    !a.key!.endsWith("/") &&
-    a.sizeRaw <= MERGABLE_SIZE &&
-    (a.key!.endsWith(".md") || a.key!.endsWith(".markdown"))
+    !a.key.endsWith("/") &&
+    sizeA <= MERGABLE_SIZE &&
+    sizeB <= MERGABLE_SIZE &&
+    (a.key.endsWith(".md") || a.key.endsWith(".markdown"))
   );
 }
 
@@ -163,13 +170,17 @@ export async function mergeFile(
   // because the mtime might be different after upload
   // upload firstly
   const rightEntity = await right.writeFile(key, newArrayBuffer, mtime, mtime);
+  const targetLocalMtime = rightEntity.mtimeCli ?? rightEntity.mtimeSvr ?? mtime;
   // write local secondly
   const leftEntity = await left.writeFile(
     key,
     newArrayBuffer,
-    rightEntity.mtimeCli ?? mtime,
-    rightEntity.ctimeCli ?? rightEntity.mtimeCli ?? mtime
+    targetLocalMtime,
+    rightEntity.ctimeCli ?? targetLocalMtime
   );
+  if (leftEntity.mtimeCli !== undefined && leftEntity.mtimeCli > 0) {
+    rightEntity.mtimeCli = leftEntity.mtimeCli;
+  }
 
   return {
     entity: rightEntity,
@@ -262,13 +273,15 @@ async function tryDuplicateFileForSameSizes(
     // read meta of remote, as if we have downloaded the file
     console.debug(`tryDuplicateFileForSameSizes: ${key} content equal`);
     const entityRemote = await fsRemote.stat(key);
+    const targetRemoteMtime =
+      entityRemote.mtimeCli ?? entityRemote.mtimeSvr ?? Date.now();
 
     // write
     const downloadResultEntity = await fsLocal.writeFile(
       key,
       remoteContent,
-      entityRemote.mtimeCli ?? Date.now(),
-      entityRemote.mtimeCli ?? Date.now()
+      targetRemoteMtime,
+      targetRemoteMtime
     );
     await downloadCallback(downloadResultEntity);
 
@@ -280,11 +293,13 @@ async function tryDuplicateFileForSameSizes(
     await fsLocal.rename(key, key2);
 
     const entityRemote = await fsRemote.stat(key);
+    const targetRemoteMtime =
+      entityRemote.mtimeCli ?? entityRemote.mtimeSvr ?? Date.now();
     const downloadResultEntity = await fsLocal.writeFile(
       key,
       remoteContent,
-      entityRemote.mtimeCli ?? Date.now(),
-      entityRemote.mtimeCli ?? Date.now()
+      targetRemoteMtime,
+      targetRemoteMtime
     );
     await downloadCallback(downloadResultEntity);
 
@@ -368,13 +383,14 @@ export async function tryDuplicateFile(
 
   const localSize = await fsLocal.stat(key);
   const remoteSize = await fsRemote.stat(key);
+  const remotePlainSize = fsRemote.resolvePlainSize(remoteSize);
 
   if (
     localSize !== undefined &&
     remoteSize !== undefined &&
-    (remoteSize.size === undefined ||
-      localSize.size === remoteSize.size ||
-      localSize.sizeRaw === remoteSize.sizeRaw)
+    (remotePlainSize === undefined
+      ? remoteSize.size === undefined
+      : localSize.size === remotePlainSize)
   ) {
     return await tryDuplicateFileForSameSizes(
       key,

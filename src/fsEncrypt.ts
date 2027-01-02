@@ -5,6 +5,10 @@ import type {
 } from "./baseTypes";
 import * as openssl from "./encryptOpenSSL";
 import * as rclone from "./encryptRClone";
+import {
+  DEFAULT_FILE_NAME_FOR_METADATAONREMOTE,
+  DEFAULT_FILE_NAME_FOR_METADATAONREMOTE2,
+} from "./metadataOnRemote";
 import { isSpecialFolderNameToSkip, isVaildText } from "./misc";
 
 import cloneDeep from "lodash/cloneDeep";
@@ -120,9 +124,16 @@ export class FakeFsEncrypt extends FakeFs {
   }
 
   async isPasswordOk(): Promise<PasswordCheckType> {
-    const innerWalkResult = await this.walkPartial();
+    const rawWalkResult = await this.innerFs.walkPartial();
+    const innerWalkResult = (rawWalkResult ?? []).filter(
+      (e) =>
+        !isSpecialFolderNameToSkip(e.keyRaw, [
+          DEFAULT_FILE_NAME_FOR_METADATAONREMOTE,
+          DEFAULT_FILE_NAME_FOR_METADATAONREMOTE2,
+        ])
+    );
 
-    if (innerWalkResult === undefined || innerWalkResult.length === 0) {
+    if (innerWalkResult.length === 0) {
       // remote empty
       return {
         ok: true,
@@ -134,7 +145,7 @@ export class FakeFsEncrypt extends FakeFs {
     if (this.isPasswordEmpty()) {
       // TODO: no way to distinguish remote rclone encrypted
       //       if local has no password??
-      if (isLikelyEncryptedName(santyCheckKey)) {
+      if (innerWalkResult.some((e) => isLikelyEncryptedName(e.keyRaw))) {
         return {
           ok: false,
           reason: "remote_encrypted_local_no_password",
@@ -161,9 +172,12 @@ export class FakeFsEncrypt extends FakeFs {
         };
       }
       try {
-        const k = await this._decryptName(santyCheckKey);
-        if (k === undefined) {
-          throw Error(`decryption failed`);
+        const sampleCount = Math.min(innerWalkResult.length, 5);
+        for (let i = 0; i < sampleCount; ++i) {
+          const k = await this._decryptName(innerWalkResult[i].keyRaw);
+          if (k === undefined) {
+            throw Error(`decryption failed`);
+          }
         }
         return {
           ok: true,
@@ -180,31 +194,45 @@ export class FakeFsEncrypt extends FakeFs {
 
   async walk(): Promise<Entity[]> {
     const innerWalkResult = await this.innerFs.walk();
-    return await this._dealWithWalk(innerWalkResult);
+    return await this._dealWithWalk(innerWalkResult, false);
   }
 
   async walkPartial(): Promise<Entity[]> {
     const innerWalkResult = await this.innerFs.walkPartial();
-    return await this._dealWithWalk(innerWalkResult);
+    return await this._dealWithWalk(innerWalkResult, true);
   }
 
-  async _dealWithWalk(innerWalkResult: Entity[]): Promise<Entity[]> {
+  async _dealWithWalk(
+    innerWalkResult: Entity[],
+    isPartial = false
+  ): Promise<Entity[]> {
     const res: Entity[] = [];
+    if (!isPartial) {
+      this.cacheMapOrigToEnc = {};
+    }
 
     if (this.isPasswordEmpty()) {
       for (const innerEntity of innerWalkResult) {
         res.push(copyEntityAndCopyKeyEncSizeEnc(innerEntity));
         this.cacheMapOrigToEnc[innerEntity.key!] = innerEntity.key!;
       }
-      this.hasCacheMap = true;
+      if (!isPartial) {
+        this.hasCacheMap = true;
+      }
       return res;
     } else {
       for (const innerEntity of innerWalkResult) {
-        if (isSpecialFolderNameToSkip(innerEntity.keyRaw, [])) {
+        if (
+          isSpecialFolderNameToSkip(innerEntity.keyRaw, [
+            DEFAULT_FILE_NAME_FOR_METADATAONREMOTE,
+            DEFAULT_FILE_NAME_FOR_METADATAONREMOTE2,
+          ])
+        ) {
           continue;
         }
 
-        const key = await this._decryptName(innerEntity.keyRaw);
+        const rawKey = await this._decryptName(innerEntity.keyRaw);
+        const key = rawKey.normalize("NFC");
         const size = key.endsWith("/") ? 0 : undefined;
         res.push({
           key: key,
@@ -219,9 +247,13 @@ export class FakeFsEncrypt extends FakeFs {
           synthesizedFolder: innerEntity.synthesizedFolder,
         });
 
-        this.cacheMapOrigToEnc[key] = innerEntity.keyRaw;
+        if (!(key in this.cacheMapOrigToEnc) || rawKey === key) {
+          this.cacheMapOrigToEnc[key] = innerEntity.keyRaw;
+        }
       }
-      this.hasCacheMap = true;
+      if (!isPartial) {
+        this.hasCacheMap = true;
+      }
       return res;
     }
   }
@@ -245,7 +277,7 @@ export class FakeFsEncrypt extends FakeFs {
         keyEnc: innerEntity.key!,
         mtimeCli: innerEntity.mtimeCli,
         mtimeSvr: innerEntity.mtimeSvr,
-        size: undefined,
+        size: key.endsWith("/") ? 0 : undefined,
         sizeEnc: innerEntity.size!,
         sizeRaw: innerEntity.sizeRaw,
         hash: undefined,
@@ -273,9 +305,23 @@ export class FakeFsEncrypt extends FakeFs {
       this.cacheMapOrigToEnc[key] = keyEnc;
     }
 
-    if (this.isPasswordEmpty() || this.isFolderAware()) {
+    if (this.isPasswordEmpty()) {
       const innerEntity = await this.innerFs.mkdir(keyEnc, mtime, ctime);
       return copyEntityAndCopyKeyEncSizeEnc(innerEntity);
+    } else if (this.isFolderAware()) {
+      const innerEntity = await this.innerFs.mkdir(keyEnc, mtime, ctime);
+      return {
+        key: key,
+        keyRaw: innerEntity.keyRaw,
+        keyEnc: innerEntity.key!,
+        mtimeCli: innerEntity.mtimeCli,
+        mtimeSvr: innerEntity.mtimeSvr,
+        size: 0,
+        sizeEnc: innerEntity.size!,
+        sizeRaw: innerEntity.sizeRaw,
+        hash: undefined,
+        synthesizedFolder: innerEntity.synthesizedFolder,
+      };
     } else {
       const now = Date.now();
       let content = new ArrayBuffer(0);
@@ -344,7 +390,7 @@ export class FakeFsEncrypt extends FakeFs {
         keyEnc: innerEntity.key!,
         mtimeCli: innerEntity.mtimeCli,
         mtimeSvr: innerEntity.mtimeSvr,
-        size: undefined,
+        size: key.endsWith("/") ? 0 : undefined,
         sizeEnc: innerEntity.size!,
         sizeRaw: innerEntity.sizeRaw,
         hash: undefined,
@@ -457,7 +503,7 @@ export class FakeFsEncrypt extends FakeFs {
         keyEnc: innerEntity.key!,
         mtimeCli: innerEntity.mtimeCli,
         mtimeSvr: innerEntity.mtimeSvr,
-        size: undefined,
+        size: key.endsWith("/") ? 0 : undefined,
         sizeEnc: innerEntity.size!,
         sizeRaw: innerEntity.sizeRaw,
         hash: undefined,

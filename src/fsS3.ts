@@ -136,16 +136,24 @@ class ObsHttpHandler extends FetchHttpHandler {
     }
 
     let contentType: string | undefined = undefined;
-    if (body === undefined) {
+    if (method === "GET" || method === "HEAD") {
       delete transformedHeaders["content-type"];
     } else if (transformedHeaders["content-type"] !== undefined) {
       contentType = transformedHeaders["content-type"];
     }
 
-    const transformedBody: string | ArrayBuffer | undefined =
+    let transformedBody: string | ArrayBuffer | undefined =
       ArrayBuffer.isView(body)
         ? bufferToArrayBuffer(body)
         : (body as string | ArrayBuffer | undefined);
+    if (
+      transformedBody === undefined &&
+      method !== "GET" &&
+      method !== "HEAD" &&
+      contentType !== undefined
+    ) {
+      transformedBody = new ArrayBuffer(0);
+    }
 
     const param: RequestUrlParam = {
       body: transformedBody,
@@ -304,6 +312,10 @@ const getS3Client = (s3Config: S3Config) => {
       if (HttpRequest.isInstance(args.request)) {
         args.request.headers["cache-control"] = "no-cache";
         args.request.headers["accept-encoding"] = "identity";
+        if (args.request.method === "GET" || args.request.method === "HEAD") {
+          delete args.request.headers["content-type"];
+          delete args.request.headers["Content-Type"];
+        }
       }
       return next(args);
     },
@@ -457,8 +469,11 @@ export class FakeFsS3 extends FakeFs {
   synthFoldersCache: Record<string, Entity>;
   constructor(s3Config: S3Config) {
     super();
-    this.s3Config = s3Config;
-    this.s3Client = getS3Client(s3Config);
+    this.s3Config = {
+      ...s3Config,
+      remotePrefix: simpleTransRemotePrefix(s3Config.remotePrefix ?? ""),
+    };
+    this.s3Client = getS3Client(this.s3Config);
     this.kind = "s3";
     this.synthFoldersCache = {};
   }
@@ -574,6 +589,7 @@ export class FakeFsS3 extends FakeFs {
     // back to the local contents-alike list
     const res: Entity[] = [];
     const realEnrities = new Set<string>();
+    const synthFolders: Record<string, Entity> = {};
     for (const remoteObj of contents) {
       const remoteEntity = fromS3ObjectToEntity(
         remoteObj,
@@ -582,18 +598,19 @@ export class FakeFsS3 extends FakeFs {
         ctimeRecords
       );
       realEnrities.add(remoteEntity.key!);
+      delete synthFolders[remoteEntity.key!];
       res.push(remoteEntity);
 
       for (const f of getFolderLevels(remoteEntity.key!, true)) {
         if (realEnrities.has(f)) {
-          delete this.synthFoldersCache[f];
+          delete synthFolders[f];
           continue;
         }
         if (
-          !this.synthFoldersCache.hasOwnProperty(f) ||
-          remoteEntity.mtimeSvr! >= this.synthFoldersCache[f].mtimeSvr!
+          !synthFolders.hasOwnProperty(f) ||
+          remoteEntity.mtimeSvr! >= synthFolders[f].mtimeSvr!
         ) {
-          this.synthFoldersCache[f] = {
+          synthFolders[f] = {
             key: f,
             keyRaw: f,
             size: 0,
@@ -608,8 +625,16 @@ export class FakeFsS3 extends FakeFs {
         }
       }
     }
-    for (const key of Object.keys(this.synthFoldersCache)) {
-      res.push(this.synthFoldersCache[key]);
+    if (!partial) {
+      this.synthFoldersCache = { ...synthFolders };
+    } else {
+      Object.assign(this.synthFoldersCache, synthFolders);
+      for (const realKey of realEnrities) {
+        delete this.synthFoldersCache[realKey];
+      }
+    }
+    for (const key of Object.keys(synthFolders)) {
+      res.push(synthFolders[key]);
     }
     return res;
   }

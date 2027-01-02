@@ -105,7 +105,9 @@ const fromDropboxItemToEntity = (
  * https://www.dropboxforum.com/t5/Dropbox-API-Support-Feedback/Case-Sensitivity-in-API-2/td-p/191279
  * @param entities
  */
-export const fixEntityListCasesInplace = (entities: { key?: string }[]) => {
+export const fixEntityListCasesInplace = (
+  entities: { key?: string; keyRaw?: string }[]
+) => {
   for (const iterator of entities) {
     if (iterator.key === undefined) {
       throw Error(`dropbox list should all have key, but meet undefined`);
@@ -133,6 +135,9 @@ export const fixEntityListCasesInplace = (entities: { key?: string }[]) => {
           .join("/")}`;
         caseMapping[newKey.toLocaleLowerCase()] = newKey;
         e.key = newKey;
+        if (e.keyRaw !== undefined) {
+          e.keyRaw = newKey;
+        }
         // console.log(JSON.stringify(caseMapping,null,2));
         // continue;
       } else {
@@ -145,6 +150,9 @@ export const fixEntityListCasesInplace = (entities: { key?: string }[]) => {
           .slice(-1)
           .join("/")}`;
         e.key = newKey;
+        if (e.keyRaw !== undefined) {
+          e.keyRaw = newKey;
+        }
         // continue;
       } else {
         throw Error(`${parentFolder} doesn't have cases record??`);

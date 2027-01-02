@@ -4,7 +4,11 @@ import type { Entity } from "./baseTypes";
 import { Queue } from "@fyears/tsqueue";
 import chunk from "lodash/chunk";
 import flatten from "lodash/flatten";
-import { isSpecialFolderNameToSkip, statFix } from "./misc";
+import {
+  isSpecialFolderNameToSkip,
+  resolveAdapterPath,
+  statFix,
+} from "./misc";
 
 const isPluginDirItself = (x: string, pluginId: string) => {
   return (
@@ -52,7 +56,8 @@ export const listFilesInObsFolder = async (
     const itemsToFetchChunks = chunk(itemsToFetch, CHUNK_SIZE);
     for (const singleChunk of itemsToFetchChunks) {
       const r = singleChunk.map(async (x) => {
-        const statRes = await statFix(vault, x);
+        const resolvedX = await resolveAdapterPath(vault, x);
+        const statRes = await statFix(vault, resolvedX);
 
         if (statRes === undefined || statRes === null) {
           throw Error("something goes wrong while listing hidden folder");
@@ -60,7 +65,7 @@ export const listFilesInObsFolder = async (
         const isFolder = statRes.type === "folder";
         let children: ListedFiles | undefined = undefined;
         if (isFolder) {
-          children = await vault.adapter.list(x);
+          children = await vault.adapter.list(resolvedX);
         }
 
         if (
@@ -74,10 +79,13 @@ export const listFilesInObsFolder = async (
           );
         }
 
+        const canonicalX = x.normalize("NFC");
+        const canonicalKey = isFolder ? `${canonicalX}/` : canonicalX;
+
         return {
           itself: {
-            key: isFolder ? `${x}/` : x, // local always unencrypted
-            keyRaw: isFolder ? `${x}/` : x,
+            key: canonicalKey, // local always unencrypted, canonical NFC
+            keyRaw: canonicalKey,
             mtimeCli: statRes.mtime,
             mtimeSvr: statRes.mtime,
             size: statRes.size, // local always unencrypted

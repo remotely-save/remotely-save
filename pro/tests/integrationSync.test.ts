@@ -1305,4 +1305,407 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       await srv.close();
     }
   });
+
+  it("syncs .obsidian/themes/Rosé Pine Moon bidirectionally across NFD/NFC clients and NFC-normalizing Nextcloud WebDAV (#1054)", async () => {
+    const ROSE_NFC = "Ros\u00e9 Pine Moon";
+    const ROSE_NFD = "Rose\u0301 Pine Moon";
+    const filesPrefix = "/remote.php/dav/files/shyviolets";
+
+    const ncStore = new Map<
+      string,
+      { isDir: boolean; content: Buffer; mtimeMs: number }
+    >();
+    ncStore.set(filesPrefix, {
+      isDir: true,
+      content: Buffer.alloc(0),
+      mtimeMs: Date.now(),
+    });
+    let putCount = 0;
+    let deleteCount = 0;
+
+    // Faithful Nextcloud SabreDAV mock: normalizes every incoming path to Unicode NFC
+    const srv = await listenRandomPort(async (req, res) => {
+      const u = new URL(req.url || "/", "http://127.0.0.1");
+      const p = decodeURIComponent(u.pathname)
+        .normalize("NFC")
+        .replace(/\/+$/, "");
+      const body = await readReqBody(req);
+
+      if (req.method === "OPTIONS") {
+        res.writeHead(200, {
+          DAV: "1, 3, extended-mkcol, nextcloud-checksum-update",
+        });
+        res.end();
+        return;
+      }
+      if (req.method === "PROPFIND") {
+        const target = ncStore.get(p);
+        if (!target) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const depth = String(req.headers.depth ?? "1");
+        const entries: Array<
+          [string, { isDir: boolean; content: Buffer; mtimeMs: number }]
+        > = [[p, target]];
+        if (target.isDir && depth !== "0") {
+          for (const [k, v] of ncStore.entries()) {
+            if (k === p) continue;
+            if (path.posix.dirname(k) === p) {
+              entries.push([k, v]);
+            }
+          }
+        }
+        const xmlItems = entries
+          .map(([k, v]) => {
+            const enc = k
+              .split("/")
+              .map((s) =>
+                encodeURIComponent(s).replace(/%[0-9A-F]{2}/g, (m) =>
+                  m.toLowerCase()
+                )
+              )
+              .join("/");
+            const href = v.isDir ? `${enc}/` : enc;
+            return `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:getlastmodified>${new Date(
+              v.mtimeMs
+            ).toUTCString()}</d:getlastmodified>${
+              v.isDir
+                ? "<d:resourcetype><d:collection/></d:resourcetype>"
+                : `<d:resourcetype/><d:getcontentlength>${v.content.byteLength}</d:getcontentlength>`
+            }</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+          })
+          .join("");
+        res.writeHead(207, { "Content-Type": "application/xml; charset=utf-8" });
+        res.end(
+          `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${xmlItems}</d:multistatus>`
+        );
+        return;
+      }
+      if (req.method === "MKCOL") {
+        const parent = path.posix.dirname(p);
+        if (!ncStore.get(parent)?.isDir) {
+          res.writeHead(409);
+          res.end("Parent folder does not exist");
+          return;
+        }
+        if (ncStore.has(p)) {
+          res.writeHead(405);
+          res.end("Already exists");
+          return;
+        }
+        ncStore.set(p, {
+          isDir: true,
+          content: Buffer.alloc(0),
+          mtimeMs: Date.now(),
+        });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (req.method === "PUT") {
+        const parent = path.posix.dirname(p);
+        if (!ncStore.get(parent)?.isDir) {
+          res.writeHead(409);
+          res.end("Parent folder does not exist");
+          return;
+        }
+        putCount += 1;
+        ncStore.set(p, {
+          isDir: false,
+          content: body,
+          mtimeMs: Date.now(),
+        });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (req.method === "GET" || req.method === "HEAD") {
+        const item = ncStore.get(p);
+        if (!item || item.isDir) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Length": String(item.content.byteLength),
+          "Last-Modified": new Date(item.mtimeMs).toUTCString(),
+        });
+        res.end(req.method === "HEAD" ? undefined : item.content);
+        return;
+      }
+      if (req.method === "DELETE") {
+        deleteCount += 1;
+        for (const k of [...ncStore.keys()]) {
+          if (k === p || k.startsWith(`${p}/`)) {
+            ncStore.delete(k);
+          }
+        }
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(405);
+      res.end();
+    });
+
+    const tmpClientA = fs.mkdtempSync(path.join(os.tmpdir(), "rs-1054-a-"));
+    const tmpClientB = fs.mkdtempSync(path.join(os.tmpdir(), "rs-1054-b-"));
+    try {
+      const wrapObsidianHiddenList = <
+        T extends ReturnType<typeof createDiskBackedObsidianVault>,
+      >(
+        c: T
+      ): T => {
+        const origList = c.vault.adapter.list.bind(c.vault.adapter);
+        c.vault.adapter.list = async (rel: string) => {
+          const listed = await origList(rel);
+          const norm = (s: string) =>
+            s.replace(/\u00A0|\u202F/g, " ").normalize("NFC");
+          return {
+            files: listed.files.map(norm),
+            folders: listed.folders.map(norm),
+          };
+        };
+        return c;
+      };
+
+      // Client A starts with NFD .obsidian/themes/Rose\u0301 Pine Moon on a normalization-sensitive disk
+      const ctxA = wrapObsidianHiddenList(
+        createDiskBackedObsidianVault(tmpClientA, "NextcloudVault")
+      );
+      const nfdThemeDirA = path.join(
+        tmpClientA,
+        ".obsidian",
+        "themes",
+        ROSE_NFD
+      );
+      fs.mkdirSync(nfdThemeDirA, { recursive: true });
+      fs.writeFileSync(
+        path.join(nfdThemeDirA, "manifest.json"),
+        '{"name":"Rosé Pine Moon"}',
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(nfdThemeDirA, "theme.css"),
+        "/* Rosé Pine Moon CSS */",
+        "utf8"
+      );
+      await ctxA.vault.adapter.writeBinary(
+        "Ros'e & Café.md",
+        Buffer.from("Accented & apostrophe note", "utf8"),
+        { mtime: 1770050000000, ctime: 1770050000000 }
+      );
+
+      const webdavConfig: WebdavConfig = {
+        ...structuredClone(DEFAULT_WEBDAV_CONFIG),
+        address: `${srv.origin}${filesPrefix}/`,
+        username: "shyviolets",
+        password: "nc-app-password",
+        authType: "basic",
+        depth: "manual_1",
+        manualRecursive: true,
+        remoteBaseDir: "NextcloudVault",
+      };
+      const settings = makeBaseSettings({
+        serviceType: "webdav",
+        syncConfigDir: true,
+        webdav: webdavConfig,
+      });
+
+      const fsLocalA = new FakeFsLocal(
+        ctxA.vault,
+        true,
+        false,
+        ".obsidian",
+        "remotely-save",
+        undefined,
+        "obsidian",
+        ctxA.fileManager,
+        false
+      );
+      const fsRemoteA = new FakeFsWebdav(
+        webdavConfig,
+        "NextcloudVault",
+        async () => {}
+      );
+      const fsEncryptA = new FakeFsEncrypt(fsRemoteA, "", "openssl-base64");
+      const dbA = createInMemoryInternalDBs();
+
+      // Client A Round 1: Push to Nextcloud
+      let errA1: Error | undefined;
+      await syncer(
+        fsLocalA,
+        fsRemoteA,
+        fsEncryptA,
+        undefined,
+        dbA,
+        "manual",
+        "default",
+        "vault-1054-a",
+        ".obsidian",
+        settings,
+        "0.5.25",
+        async () => {},
+        () => "protect error",
+        () => {},
+        undefined,
+        async (_s, e) => {
+          errA1 = e;
+        }
+      );
+      assert.ifError(errA1);
+      assert.equal(
+        ncStore
+          .get(
+            `${filesPrefix}/NextcloudVault/.obsidian/themes/${ROSE_NFC}/theme.css`
+          )
+          ?.content.toString("utf8"),
+        "/* Rosé Pine Moon CSS */"
+      );
+
+      // Client A Round 2: Must be 100% idempotent (0 PUTs, 0 DELETEs)
+      const putsAfterA1 = putCount;
+      let errA2: Error | undefined;
+      await syncer(
+        fsLocalA,
+        fsRemoteA,
+        fsEncryptA,
+        undefined,
+        dbA,
+        "manual",
+        "default",
+        "vault-1054-a",
+        ".obsidian",
+        settings,
+        "0.5.25",
+        async () => {},
+        () => "protect error",
+        () => {},
+        undefined,
+        async (_s, e) => {
+          errA2 = e;
+        }
+      );
+      assert.ifError(errA2);
+      assert.equal(putCount, putsAfterA1, "Client A round 2 must do 0 PUTs");
+      assert.equal(deleteCount, 0, "Client A round 2 must do 0 DELETEs");
+
+      // Client B (Windows): Real Obsidian vault already has .obsidian/ dir; pulls .obsidian/themes/Rosé Pine Moon from Nextcloud
+      fs.mkdirSync(path.join(tmpClientB, ".obsidian"), { recursive: true });
+      const ctxB = wrapObsidianHiddenList(
+        createDiskBackedObsidianVault(tmpClientB, "NextcloudVault")
+      );
+      const fsLocalB = new FakeFsLocal(
+        ctxB.vault,
+        true,
+        false,
+        ".obsidian",
+        "remotely-save",
+        undefined,
+        "obsidian",
+        ctxB.fileManager,
+        false
+      );
+      const fsRemoteB = new FakeFsWebdav(
+        webdavConfig,
+        "NextcloudVault",
+        async () => {}
+      );
+      const fsEncryptB = new FakeFsEncrypt(fsRemoteB, "", "openssl-base64");
+      const dbB = createInMemoryInternalDBs();
+
+      let errB1: Error | undefined;
+      await syncer(
+        fsLocalB,
+        fsRemoteB,
+        fsEncryptB,
+        undefined,
+        dbB,
+        "manual",
+        "default",
+        "vault-1054-b",
+        ".obsidian",
+        settings,
+        "0.5.25",
+        async () => {},
+        () => "protect error",
+        () => {},
+        undefined,
+        async (_s, e) => {
+          errB1 = e;
+        }
+      );
+      assert.ifError(errB1);
+      assert.equal(
+        fs.readFileSync(
+          path.join(
+            tmpClientB,
+            ".obsidian",
+            "themes",
+            ROSE_NFC,
+            "theme.css"
+          ),
+          "utf8"
+        ),
+        "/* Rosé Pine Moon CSS */"
+      );
+
+      // Simulate legacy NFD prevSync record in IndexedDB before remote deletes theme.css
+      const nfcDbKey = `vault-1054-b\tdefault\t.obsidian/themes/${ROSE_NFC}/theme.css`;
+      const nfdDbKey = `vault-1054-b\tdefault\t.obsidian/themes/${ROSE_NFD}/theme.css`;
+      const savedPrev = await dbB.prevSyncRecordsTbl.getItem(nfcDbKey);
+      assert.ok(savedPrev, "Expected NFC prevSync record on Client B");
+      await dbB.prevSyncRecordsTbl.removeItem(nfcDbKey);
+      await dbB.prevSyncRecordsTbl.setItem(nfdDbKey, {
+        ...savedPrev,
+        key: `.obsidian/themes/${ROSE_NFD}/theme.css`,
+        keyRaw: `.obsidian/themes/${ROSE_NFD}/theme.css`,
+      });
+
+      // Delete theme.css on Nextcloud and verify Client B deletes it locally & cleans up legacy NFD prevSync key!
+      ncStore.delete(
+        `${filesPrefix}/NextcloudVault/.obsidian/themes/${ROSE_NFC}/theme.css`
+      );
+      let errB2: Error | undefined;
+      await syncer(
+        fsLocalB,
+        fsRemoteB,
+        fsEncryptB,
+        undefined,
+        dbB,
+        "manual",
+        "default",
+        "vault-1054-b",
+        ".obsidian",
+        settings,
+        "0.5.25",
+        async () => {},
+        () => "protect error",
+        () => {},
+        undefined,
+        async (_s, e) => {
+          errB2 = e;
+        }
+      );
+      assert.ifError(errB2);
+      assert.equal(
+        fs.existsSync(
+          path.join(tmpClientB, ".obsidian", "themes", ROSE_NFC, "theme.css")
+        ),
+        false,
+        "Remote deletion must delete local theme.css rather than resurrecting it"
+      );
+      assert.equal(
+        await dbB.prevSyncRecordsTbl.getItem(nfdDbKey),
+        null,
+        "Legacy NFD prevSync key must be purged from IndexedDB"
+      );
+    } finally {
+      fs.rmSync(tmpClientA, { recursive: true, force: true });
+      fs.rmSync(tmpClientB, { recursive: true, force: true });
+      await srv.close();
+    }
+  });
 });

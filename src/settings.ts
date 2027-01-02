@@ -54,6 +54,7 @@ import {
   importQrCodeUri,
   parseUriByHand,
 } from "./importExport";
+import { clearAllFileContentHistoryByVault } from "../pro/src/localdb";
 import {
   clearAllPrevSyncRecordByVault,
   clearAllSyncPlanRecords,
@@ -3016,6 +3017,10 @@ export function renderRemotelySaveSettingTab(
             this.plugin.db,
             this.plugin.vaultRandomID
           );
+          await clearAllFileContentHistoryByVault(
+            this.plugin.db,
+            this.plugin.vaultRandomID
+          );
           new Notice(t("settings_delprevsync_notice"));
         });
       });
@@ -3109,6 +3114,7 @@ export function renderRemotelySaveSettingTab(
       .addButton(async (button) => {
         button.setButtonText(t("settings_resetcache_button"));
         button.onClick(async () => {
+          this.plugin.saveVaultRandomIDToLocalStorage(null);
           await destroyDBs();
           new Notice(t("settings_resetcache_notice"));
           this.plugin.unload();

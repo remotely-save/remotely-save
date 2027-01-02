@@ -69,12 +69,130 @@ export const getFolderLevels = (x: string, addEndingSlash = false) => {
   return res;
 };
 
+const hasNonAsciiChar = (s: string): boolean => /[^\u0000-\u007f]/.test(s);
+
+/**
+ * Resolve an existing vault-relative path on Unicode-normalization-sensitive
+ * filesystems (Windows NTFS, Linux ext4) where Obsidian's `adapter.list()`
+ * normalizes returned hidden-folder entries (e.g. `.obsidian/themes/Rosé Pine Moon`)
+ * to NFC, while `adapter.stat()` / `readBinary()` queries the raw OS path directly
+ * without an in-memory `realpath` entry (#1054).
+ *
+ * Fast path: returns `relPath` immediately when `relPath` is ASCII or already exists.
+ */
+export const resolveAdapterPath = async (
+  vault: Vault,
+  relPath: string
+): Promise<string> => {
+  if (relPath === "" || relPath === "/" || !hasNonAsciiChar(relPath)) {
+    return relPath;
+  }
+  const hasTrailingSlash = relPath.endsWith("/");
+  const clean = relPath.replace(/\/+$/, "");
+  if (await vault.adapter.exists(clean)) {
+    return relPath;
+  }
+
+  const nfd = clean.normalize("NFD");
+  if (nfd !== clean && (await vault.adapter.exists(nfd))) {
+    return hasTrailingSlash ? `${nfd}/` : nfd;
+  }
+
+  const nfc = clean.normalize("NFC");
+  if (nfc !== clean && (await vault.adapter.exists(nfc))) {
+    return hasTrailingSlash ? `${nfc}/` : nfc;
+  }
+
+  // Segment-by-segment fallback for mixed NFC/NFD multi-segment paths
+  const segments = clean.split("/");
+  let resolvedPrefix = "";
+  for (const seg of segments) {
+    if (seg === "") {
+      continue;
+    }
+    const candExact = resolvedPrefix ? `${resolvedPrefix}/${seg}` : seg;
+    if (await vault.adapter.exists(candExact)) {
+      resolvedPrefix = candExact;
+      continue;
+    }
+    const segNfc = seg.normalize("NFC");
+    const candNfc = resolvedPrefix ? `${resolvedPrefix}/${segNfc}` : segNfc;
+    if (candNfc !== candExact && (await vault.adapter.exists(candNfc))) {
+      resolvedPrefix = candNfc;
+      continue;
+    }
+    const segNfd = seg.normalize("NFD");
+    const candNfd = resolvedPrefix ? `${resolvedPrefix}/${segNfd}` : segNfd;
+    if (candNfd !== candExact && (await vault.adapter.exists(candNfd))) {
+      resolvedPrefix = candNfd;
+      continue;
+    }
+    // Segment does not exist on disk yet; return original path
+    return relPath;
+  }
+
+  return hasTrailingSlash ? `${resolvedPrefix}/` : resolvedPrefix;
+};
+
+/**
+ * Resolve the target path for writing or creating a file/folder in the local vault:
+ * - Reuses any existing NFC/NFD path on disk so updates never create duplicate
+ *   NFC + NFD sibling folders on Windows NTFS / Linux ext4.
+ * - Normalizes newly created segments to NFC to match Obsidian's `normalizePath`.
+ */
+export const resolveWriteAdapterPath = async (
+  vault: Vault,
+  relPath: string
+): Promise<string> => {
+  if (relPath === "" || relPath === "/") {
+    return relPath;
+  }
+  const hasTrailingSlash = relPath.endsWith("/");
+  const cleanNfc = relPath.replace(/\/+$/, "").normalize("NFC");
+  if (!hasNonAsciiChar(relPath)) {
+    return hasTrailingSlash ? `${cleanNfc}/` : cleanNfc;
+  }
+
+  const existing = await resolveAdapterPath(vault, cleanNfc);
+  if (await vault.adapter.exists(existing.replace(/\/+$/, ""))) {
+    return hasTrailingSlash ? `${existing.replace(/\/+$/, "")}/` : existing;
+  }
+
+  const segments = cleanNfc.split("/");
+  let prefix = "";
+  for (let i = 0; i < segments.length; i++) {
+    const segNfc = segments[i];
+    if (segNfc === "") {
+      continue;
+    }
+    const candNfc = prefix ? `${prefix}/${segNfc}` : segNfc;
+    if (await vault.adapter.exists(candNfc)) {
+      prefix = candNfc;
+      continue;
+    }
+    const segNfd = segNfc.normalize("NFD");
+    const candNfd = prefix ? `${prefix}/${segNfd}` : segNfd;
+    if (candNfd !== candNfc && (await vault.adapter.exists(candNfd))) {
+      prefix = candNfd;
+      continue;
+    }
+    // Remaining segments do not exist yet; keep them in canonical NFC
+    const rest = segments.slice(i).join("/");
+    prefix = prefix ? `${prefix}/${rest}` : rest;
+    break;
+  }
+
+  return hasTrailingSlash ? `${prefix}/` : prefix;
+};
+
 export const mkdirpInVault = async (thePath: string, vault: Vault) => {
   // console.info(thePath);
-  const foldersToBuild = getFolderLevels(thePath);
+  const resolvedTarget = await resolveWriteAdapterPath(vault, thePath);
+  const foldersToBuild = getFolderLevels(resolvedTarget);
   // console.info(foldersToBuild);
   for (const folder of foldersToBuild) {
-    const r = await vault.adapter.exists(folder);
+    const existingFolder = await resolveAdapterPath(vault, folder);
+    const r = await vault.adapter.exists(existingFolder);
     // console.info(r);
     if (!r) {
       console.info(`mkdir ${folder}`);
@@ -447,7 +565,13 @@ export const statFix = async (
   vault: Vault,
   path: string
 ): Promise<FixedStat> => {
-  const s = await vault.adapter.stat(path);
+  let s = await vault.adapter.stat(path);
+  if ((s === undefined || s === null) && hasNonAsciiChar(path)) {
+    const resolved = await resolveAdapterPath(vault, path);
+    if (resolved !== path) {
+      s = await vault.adapter.stat(resolved);
+    }
+  }
   if (s === undefined || s === null) {
     throw Error(`${path} doesn't exist cannot run stat`);
   }

@@ -180,10 +180,328 @@ const migrateDBs = async (
   throw Error(`not supported internal db changes from ${oldVer} to ${newVer}`);
 };
 
+export const VAULT_RANDOM_ID_LOCAL_STORAGE_KEY =
+  "remotely-save-vault-random-id";
+
+const APPLE_CONTAINER_UUID_PLACEHOLDER = "<APPLE_CONTAINER_UUID>";
+
+const IOS_CONTAINER_UUID_REGEX =
+  /(\/Containers\/(?:Data|Shared)\/(?:Application|AppGroup|PluginKitPlugin)\/)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?=\/|$)/g;
+
+const MACOS_IOS_APP_CONTAINER_UUID_REGEX =
+  /(\/Library\/Containers\/)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?=\/Data(?:\/|$))/g;
+
+const OBSIDIAN_RANDOM_APP_HOST_REGEX = /^app:\/\/[0-9a-fA-F-]{32,40}\//;
+
+/**
+ * Canonicalize a vault base path / mobile Capacitor resource URI so that
+ * volatile Apple iOS/iPadOS sandbox container UUIDs, `/private/var/mobile`
+ * symlink aliases, random `app://<hex>/` hosts, query strings, and trailing
+ * slashes do not rotate `vaultRandomID` across App Store / TestFlight updates.
+ */
+export const normalizeVaultBasePath = (rawVaultBasePath: string): string => {
+  if (!rawVaultBasePath) {
+    return "";
+  }
+  let p = rawVaultBasePath.split("?")[0];
+  p = p.replace(OBSIDIAN_RANDOM_APP_HOST_REGEX, "app://obsidian.md/");
+  p = p.replace(/\/private\/var\/mobile\//g, "/var/mobile/");
+  p = p.replace(
+    IOS_CONTAINER_UUID_REGEX,
+    `$1${APPLE_CONTAINER_UUID_PLACEHOLDER}`
+  );
+  p = p.replace(
+    MACOS_IOS_APP_CONTAINER_UUID_REGEX,
+    `$1${APPLE_CONTAINER_UUID_PLACEHOLDER}`
+  );
+  if (p.length > 1 && !/^[A-Za-z]:\/$/.test(p)) {
+    p = p.replace(/\/+$/, "");
+  }
+  return p;
+};
+
+export interface PrepareDBsOptions {
+  rawVaultBasePath?: string;
+  vaultRandomIDFromLocalStorage?: string;
+}
+
+interface HistoricalVaultIdCandidate {
+  vaultRandomID: string;
+  isRawMatch: boolean;
+  lastSuccessMillis: number | null;
+  lastFailedMillis: number | null;
+  hasCompletedSync: boolean;
+  hasValidCompletedSync: boolean;
+  prevSyncCount: number;
+  fileContentHistoryCount: number;
+  maxActivityMillis: number;
+}
+
+const cleanupAbortedVaultRandomID = async (
+  db: InternalDBs,
+  orphanVaultId: string
+): Promise<void> => {
+  const removePrefixFromTbl = async (tbl: LocalForage, prefix: string) => {
+    const keys = ((await tbl.keys()) ?? []).filter((k) => k.startsWith(prefix));
+    if (keys.length > 0) {
+      await tbl.removeItems(keys);
+    }
+  };
+  await removePrefixFromTbl(db.prevSyncRecordsTbl, `${orphanVaultId}\t`);
+  await removePrefixFromTbl(db.fileContentHistoryTbl, `${orphanVaultId}\t`);
+  await removePrefixFromTbl(db.syncPlansTbl, `${orphanVaultId}\t`);
+  await removePrefixFromTbl(db.profilerResultsTbl, `${orphanVaultId}\t`);
+  await removePrefixFromTbl(db.simpleKVForMiscTbl, `${orphanVaultId}-`);
+  await db.versionTbl.removeItem(`${orphanVaultId}\tversion`);
+  await db.vaultRandomIDMappingTbl.removeItem(`id2path\t${orphanVaultId}`);
+};
+
+const pickBestHistoricalVaultRandomID = async (
+  db: InternalDBs,
+  candidatesMap: Map<string, { isRawMatch: boolean }>
+): Promise<{
+  winnerId: string;
+  abortedLoserIds: string[];
+}> => {
+  const candidates: HistoricalVaultIdCandidate[] = [];
+  const byId = new Map<string, HistoricalVaultIdCandidate>();
+
+  for (const [candId, info] of candidatesMap.entries()) {
+    const rawLastSuccess = (await db.simpleKVForMiscTbl.getItem(
+      `${candId}-lastSuccessSyncMillis`
+    )) as number | null | undefined;
+    const rawLastFailed = (await db.simpleKVForMiscTbl.getItem(
+      `${candId}-lastFailedSyncMillis`
+    )) as number | null | undefined;
+    const lastSuccessMillis =
+      typeof rawLastSuccess === "number" ? rawLastSuccess : null;
+    const lastFailedMillis =
+      typeof rawLastFailed === "number" ? rawLastFailed : null;
+    const hasCompletedSync =
+      lastSuccessMillis !== null &&
+      (lastSuccessMillis > 0 || lastSuccessMillis === -1);
+    const cand: HistoricalVaultIdCandidate = {
+      vaultRandomID: candId,
+      isRawMatch: info.isRawMatch,
+      lastSuccessMillis,
+      lastFailedMillis,
+      hasCompletedSync,
+      hasValidCompletedSync: hasCompletedSync,
+      prevSyncCount: 0,
+      fileContentHistoryCount: 0,
+      maxActivityMillis:
+        lastSuccessMillis !== null && lastSuccessMillis > 0
+          ? lastSuccessMillis
+          : 0,
+    };
+    candidates.push(cand);
+    byId.set(candId, cand);
+  }
+
+  await db.prevSyncRecordsTbl.iterate((value, key) => {
+    const tabIdx = key.indexOf("\t");
+    if (tabIdx <= 0) {
+      return;
+    }
+    const cand = byId.get(key.slice(0, tabIdx));
+    if (!cand || value === null || value === undefined) {
+      return;
+    }
+    cand.prevSyncCount += 1;
+    const entity = value as Entity;
+    const entityTs = Math.max(entity.mtimeSvr ?? 0, entity.mtimeCli ?? 0);
+    if (entityTs > cand.maxActivityMillis) {
+      cand.maxActivityMillis = entityTs;
+    }
+  });
+
+  const historyKeys = (await db.fileContentHistoryTbl.keys()) ?? [];
+  for (const hk of historyKeys) {
+    const tabIdx = hk.indexOf("\t");
+    if (tabIdx <= 0) {
+      continue;
+    }
+    const cand = byId.get(hk.slice(0, tabIdx));
+    if (cand) {
+      cand.fileContentHistoryCount += 1;
+    }
+  }
+
+  const planKeys = (await db.syncPlansTbl.keys()) ?? [];
+  for (const pk of planKeys) {
+    const tabIdx = pk.indexOf("\t");
+    if (tabIdx <= 0) {
+      continue;
+    }
+    const cand = byId.get(pk.slice(0, tabIdx));
+    if (!cand) {
+      continue;
+    }
+    const planTs = Number.parseInt(pk.slice(tabIdx + 1), 10);
+    if (Number.isFinite(planTs) && planTs > cand.maxActivityMillis) {
+      cand.maxActivityMillis = planTs;
+    }
+  }
+
+  const maxPrevSyncAcrossAll = Math.max(
+    0,
+    ...candidates.map((c) => c.prevSyncCount)
+  );
+  const maxFileHistoryAcrossAll = Math.max(
+    0,
+    ...candidates.map((c) => c.fileContentHistoryCount)
+  );
+
+  for (const c of candidates) {
+    if (!c.hasCompletedSync) {
+      c.hasValidCompletedSync = false;
+      continue;
+    }
+    // Guard against pre-fix Dry Run stamping lastSuccessSyncMillis on an unsynced or Step-1-crashed ID
+    const isZeroRecordDryRunPhantom =
+      c.prevSyncCount === 0 &&
+      maxPrevSyncAcrossAll > 0 &&
+      c.lastFailedMillis !== null;
+    const isStep1CrashedDryRunPhantom =
+      c.fileContentHistoryCount === 0 &&
+      maxFileHistoryAcrossAll > 0 &&
+      c.lastFailedMillis !== null &&
+      c.prevSyncCount <= maxPrevSyncAcrossAll;
+    c.hasValidCompletedSync =
+      !isZeroRecordDryRunPhantom && !isStep1CrashedDryRunPhantom;
+  }
+
+  candidates.sort((a, b) => {
+    const tierA = a.hasValidCompletedSync ? 2 : a.prevSyncCount > 0 ? 1 : 0;
+    const tierB = b.hasValidCompletedSync ? 2 : b.prevSyncCount > 0 ? 1 : 0;
+    if (tierA !== tierB) {
+      return tierB - tierA;
+    }
+    if (a.maxActivityMillis !== b.maxActivityMillis) {
+      return b.maxActivityMillis - a.maxActivityMillis;
+    }
+    if (a.prevSyncCount !== b.prevSyncCount) {
+      return b.prevSyncCount - a.prevSyncCount;
+    }
+    if (a.isRawMatch !== b.isRawMatch) {
+      return (b.isRawMatch ? 1 : 0) - (a.isRawMatch ? 1 : 0);
+    }
+    return 0;
+  });
+
+  const winnerId = candidates[0].vaultRandomID;
+  const abortedLoserIds = candidates
+    .slice(1)
+    .filter((c) => !c.hasValidCompletedSync)
+    .map((c) => c.vaultRandomID);
+
+  return { winnerId, abortedLoserIds };
+};
+
+export const resolveAndPersistVaultRandomID = async (
+  db: InternalDBs,
+  vaultBasePath: string,
+  vaultRandomIDFromOldConfigFile: string,
+  options?: PrepareDBsOptions
+): Promise<string> => {
+  const rawBasePath = (options?.rawVaultBasePath ?? vaultBasePath).split(
+    "?"
+  )[0];
+  const normalizedBasePath = normalizeVaultBasePath(
+    rawBasePath || vaultBasePath
+  );
+  const localStorageId =
+    typeof options?.vaultRandomIDFromLocalStorage === "string"
+      ? options.vaultRandomIDFromLocalStorage.trim()
+      : "";
+
+  // 1. O(1) lookup by canonicalized vault base path
+  const directCanonicalId: string | null =
+    await db.vaultRandomIDMappingTbl.getItem(`path2id\t${normalizedBasePath}`);
+  if (directCanonicalId !== null && directCanonicalId !== "") {
+    return directCanonicalId;
+  }
+
+  let vaultRandomID = "";
+
+  // 2. Self-healing migration for historical un-normalized paths (e.g. rotated iOS container UUIDs)
+  const mappingKeys = (await db.vaultRandomIDMappingTbl.keys()) ?? [];
+  const candidatesMap = new Map<string, { isRawMatch: boolean }>();
+  const matchedMappingKeys: string[] = [];
+  for (const k of mappingKeys) {
+    if (!k.startsWith("path2id\t")) {
+      continue;
+    }
+    const storedPath = k.slice("path2id\t".length);
+    if (normalizeVaultBasePath(storedPath) === normalizedBasePath) {
+      matchedMappingKeys.push(k);
+      const candId: string | null =
+        await db.vaultRandomIDMappingTbl.getItem(k);
+      if (typeof candId === "string" && candId !== "") {
+        const existing = candidatesMap.get(candId);
+        candidatesMap.set(candId, {
+          isRawMatch:
+            (existing?.isRawMatch ?? false) || storedPath === rawBasePath,
+        });
+      }
+    }
+  }
+
+  if (candidatesMap.size === 1) {
+    vaultRandomID = [...candidatesMap.keys()][0];
+  } else if (candidatesMap.size > 1) {
+    const { winnerId, abortedLoserIds } =
+      await pickBestHistoricalVaultRandomID(db, candidatesMap);
+    vaultRandomID = winnerId;
+    for (const loserId of abortedLoserIds) {
+      await cleanupAbortedVaultRandomID(db, loserId);
+    }
+    for (const mk of matchedMappingKeys) {
+      await db.vaultRandomIDMappingTbl.setItem(mk, winnerId);
+    }
+  }
+
+  // 3. Fallback to Obsidian's vault-scoped localStorage (survives vault rename/move inside Obsidian)
+  if (vaultRandomID === "" && localStorageId !== "") {
+    vaultRandomID = localStorageId;
+    const prevMappedPath: string | null =
+      await db.vaultRandomIDMappingTbl.getItem(`id2path\t${vaultRandomID}`);
+    if (prevMappedPath !== null && prevMappedPath !== normalizedBasePath) {
+      await db.vaultRandomIDMappingTbl.removeItem(`path2id\t${prevMappedPath}`);
+    }
+  }
+
+  // 4. Legacy data.json migration or brand-new nanoid()
+  if (vaultRandomID === "") {
+    if (vaultRandomIDFromOldConfigFile !== "") {
+      vaultRandomID = vaultRandomIDFromOldConfigFile;
+    } else {
+      vaultRandomID = nanoid();
+    }
+  }
+
+  if (vaultRandomID === "") {
+    throw Error("no vaultRandomID found or generated");
+  }
+
+  // 5. Persist canonical mapping
+  await db.vaultRandomIDMappingTbl.setItem(
+    `path2id\t${normalizedBasePath}`,
+    vaultRandomID
+  );
+  await db.vaultRandomIDMappingTbl.setItem(
+    `id2path\t${vaultRandomID}`,
+    normalizedBasePath
+  );
+
+  return vaultRandomID;
+};
+
 export const prepareDBs = async (
   vaultBasePath: string,
   vaultRandomIDFromOldConfigFile: string,
-  profileID: string
+  profileID: string,
+  options?: PrepareDBsOptions
 ) => {
   const db = {
     versionTbl: localforage.createInstance({
@@ -230,34 +548,12 @@ export const prepareDBs = async (
     }),
   } as InternalDBs;
 
-  // try to get vaultRandomID firstly
-  let vaultRandomID = "";
-  const vaultRandomIDInDB: string | null =
-    await db.vaultRandomIDMappingTbl.getItem(`path2id\t${vaultBasePath}`);
-  if (vaultRandomIDInDB === null) {
-    if (vaultRandomIDFromOldConfigFile !== "") {
-      // reuse the old config id
-      vaultRandomID = vaultRandomIDFromOldConfigFile;
-    } else {
-      // no old config id, we create a random one
-      vaultRandomID = nanoid();
-    }
-    // save the id back
-    await db.vaultRandomIDMappingTbl.setItem(
-      `path2id\t${vaultBasePath}`,
-      vaultRandomID
-    );
-    await db.vaultRandomIDMappingTbl.setItem(
-      `id2path\t${vaultRandomID}`,
-      vaultBasePath
-    );
-  } else {
-    vaultRandomID = vaultRandomIDInDB;
-  }
-
-  if (vaultRandomID === "") {
-    throw Error("no vaultRandomID found or generated");
-  }
+  const vaultRandomID = await resolveAndPersistVaultRandomID(
+    db,
+    vaultBasePath,
+    vaultRandomIDFromOldConfigFile,
+    options
+  );
 
   // as of 20240220, we set the version per vault, instead of global "version"
   const originalVersion: number | null =
@@ -470,10 +766,36 @@ export const upsertPrevSyncRecordByVaultAndProfile = async (
   profileID: string,
   prevSync: Entity
 ) => {
+  const rawKey = prevSync.key!;
+  const canonicalKey = rawKey.normalize("NFC");
+  const normalizedEntity =
+    rawKey === canonicalKey
+      ? prevSync
+      : {
+          ...prevSync,
+          key: canonicalKey,
+          keyRaw:
+            prevSync.keyRaw === rawKey
+              ? canonicalKey
+              : prevSync.keyRaw.normalize("NFC"),
+        };
   await db.prevSyncRecordsTbl.setItem(
-    `${vaultRandomID}\t${profileID}\t${prevSync.key}`,
-    prevSync
+    `${vaultRandomID}\t${profileID}\t${canonicalKey}`,
+    normalizedEntity
   );
+  if (/[^\u0000-\u007f]/.test(canonicalKey)) {
+    const nfdKey = canonicalKey.normalize("NFD");
+    if (nfdKey !== canonicalKey) {
+      await db.prevSyncRecordsTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${nfdKey}`
+      );
+    }
+    if (rawKey !== canonicalKey && rawKey !== nfdKey) {
+      await db.prevSyncRecordsTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${rawKey}`
+      );
+    }
+  }
 };
 
 export const clearPrevSyncRecordByVaultAndProfile = async (
@@ -485,6 +807,20 @@ export const clearPrevSyncRecordByVaultAndProfile = async (
   await db.prevSyncRecordsTbl.removeItem(
     `${vaultRandomID}\t${profileID}\t${key}`
   );
+  if (/[^\u0000-\u007f]/.test(key)) {
+    const nfcKey = key.normalize("NFC");
+    if (nfcKey !== key) {
+      await db.prevSyncRecordsTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${nfcKey}`
+      );
+    }
+    const nfdKey = key.normalize("NFD");
+    if (nfdKey !== key && nfdKey !== nfcKey) {
+      await db.prevSyncRecordsTbl.removeItem(
+        `${vaultRandomID}\t${profileID}\t${nfdKey}`
+      );
+    }
+  }
 };
 
 export const clearAllPrevSyncRecordByVault = async (
