@@ -642,18 +642,20 @@ export class FakeFsDropbox extends FakeFs {
       .replace(/\.\d{3}Z$/, "Z");
 
     // in dropbox, we don't need to create folders before uploading! cool!
-    // Use upload session automatically for >=140 MiB buffers (#1190 Dropbox 150MB single-upload limit)
-    if (content.byteLength >= 140 * 1024 * 1024) {
+    // Official Dropbox single-request /files/upload limit is 150 MiB; use upload sessions for >=100 MiB buffers (#1190)
+    const DROPBOX_SESSION_THRESHOLD = 100 * 1024 * 1024; // 100 MiB
+    const DROPBOX_SESSION_CHUNK_SIZE = 8 * 1024 * 1024; // 8 MiB (2 x 4 MiB Dropbox block multiple)
+    if (content.byteLength >= DROPBOX_SESSION_THRESHOLD) {
       const sliceGen = async function* (): AsyncGenerator<Uint8Array> {
         const arr = new Uint8Array(content);
         for (
           let offset = 0;
           offset < arr.byteLength;
-          offset += DEFAULT_STREAM_CHUNK_SIZE
+          offset += DROPBOX_SESSION_CHUNK_SIZE
         ) {
           yield arr.subarray(
             offset,
-            Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, arr.byteLength)
+            Math.min(offset + DROPBOX_SESSION_CHUNK_SIZE, arr.byteLength)
           );
         }
       };
@@ -709,13 +711,17 @@ export class FakeFsDropbox extends FakeFs {
       .toISOString()
       .replace(/\.\d{3}Z$/, "Z");
 
+    // Align intermediate upload session chunks to 8 MiB (2 x 2^22 = 8,388,608 bytes),
+    // matching Dropbox's native 4 MiB (2^22) storage/content_hash block multiple.
+    const DROPBOX_SESSION_CHUNK_SIZE = 8 * 1024 * 1024;
     let sessionId: string | undefined = undefined;
     let offset = 0;
     let pendingChunk: Uint8Array | undefined = undefined;
+    let committedMeta: files.FileMetadataReference | undefined = undefined;
 
     for await (const nextChunk of rechunkAsyncIterable(
       chunks,
-      DEFAULT_STREAM_CHUNK_SIZE
+      DROPBOX_SESSION_CHUNK_SIZE
     )) {
       if (nextChunk.byteLength === 0) {
         continue;
@@ -762,8 +768,8 @@ export class FakeFsDropbox extends FakeFs {
 
     const finalChunk = pendingChunk ?? new Uint8Array(0);
     if (sessionId === undefined) {
-      // Single-chunk stream: start + finish (or single filesUpload)
-      await retryReq(
+      // Single-chunk stream (< 8 MiB): single filesUpload
+      const upRsp = await retryReq(
         () =>
           this.dropbox.filesUpload({
             path: remoteKey,
@@ -775,10 +781,16 @@ export class FakeFsDropbox extends FakeFs {
           }),
         origKey
       );
+      if (upRsp?.result !== undefined) {
+        committedMeta = {
+          ".tag": "file",
+          ...upRsp.result,
+        };
+      }
       offset += finalChunk.byteLength;
     } else {
       const finishOffset = offset;
-      await retryReq(
+      const finishRsp = await retryReq(
         () =>
           this.dropbox.filesUploadSessionFinish({
             cursor: {
@@ -796,6 +808,12 @@ export class FakeFsDropbox extends FakeFs {
           }),
         origKey
       );
+      if (finishRsp?.result !== undefined) {
+        committedMeta = {
+          ".tag": "file",
+          ...finishRsp.result,
+        };
+      }
       offset += finalChunk.byteLength;
     }
 
@@ -812,6 +830,9 @@ export class FakeFsDropbox extends FakeFs {
       for (const dir of dirs) {
         this.foldersCreatedBefore?.add(dir);
       }
+    }
+    if (committedMeta !== undefined) {
+      return fromDropboxItemToEntity(committedMeta, this.remoteBaseDir);
     }
     return await this._statFromRoot(remoteKey);
   }

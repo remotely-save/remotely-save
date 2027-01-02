@@ -1371,7 +1371,11 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
       if (p === "/2/files/upload_session/start") {
         const chunk = await readReqBody(req);
-        assert.ok(chunk.byteLength <= DEFAULT_STREAM_CHUNK_SIZE);
+        assert.equal(
+          chunk.byteLength % (4 * 1024 * 1024),
+          0,
+          "Non-final Dropbox upload_session chunk must be a multiple of 4 MiB"
+        );
         startCount += 1;
         const sid = `dbx-sess-${startCount}`;
         uploadSessions.set(sid, [chunk]);
@@ -1382,7 +1386,11 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
       if (p === "/2/files/upload_session/append_v2") {
         const chunk = await readReqBody(req);
-        assert.ok(chunk.byteLength <= DEFAULT_STREAM_CHUNK_SIZE);
+        assert.equal(
+          chunk.byteLength % (4 * 1024 * 1024),
+          0,
+          "Non-final Dropbox upload_session append_v2 chunk must be a multiple of 4 MiB"
+        );
         appendCount += 1;
         const arg = JSON.parse(String(req.headers["dropbox-api-arg"]));
         uploadSessions.get(arg.cursor.session_id)!.push(chunk);
@@ -1393,7 +1401,7 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
       if (p === "/2/files/upload_session/finish") {
         const chunk = await readReqBody(req);
-        assert.ok(chunk.byteLength <= DEFAULT_STREAM_CHUNK_SIZE);
+        assert.ok(chunk.byteLength <= 8 * 1024 * 1024);
         finishCount += 1;
         const arg = JSON.parse(String(req.headers["dropbox-api-arg"]));
         const parts = uploadSessions.get(arg.cursor.session_id)!;
@@ -1519,7 +1527,7 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       assert.ifError(syncErr);
       assert.equal(vaultA.adapterStats.readBinaryCalls, 0);
       assert.equal(startCount, 1);
-      assert.equal(appendCount, 2);
+      assert.equal(appendCount, 1);
       assert.equal(finishCount, 1);
 
       const fsRemoteB = new FakeFsDropbox(dbxConf, "DbxVault", async () => {});
