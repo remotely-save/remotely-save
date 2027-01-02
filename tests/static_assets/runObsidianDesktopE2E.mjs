@@ -743,9 +743,30 @@ async function main() {
     }
   } finally {
     cdp?.close();
-    obsProc.kill("SIGTERM");
+    if (obsProc.exitCode === null) {
+      obsProc.kill("SIGTERM");
+      await new Promise((resolve) => {
+        const killTimer = setTimeout(() => {
+          try {
+            obsProc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          resolve();
+        }, 3000);
+        obsProc.once("exit", () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+      });
+    }
     await s3.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true });
+    fs.rmSync(tmpBase, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    });
   }
 }
 
