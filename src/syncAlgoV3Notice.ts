@@ -1,5 +1,5 @@
 import { type App, Modal } from "obsidian";
-import type { TransItemType } from "./i18n";
+import type { TransFunc } from "./i18n";
 import type RemotelySavePlugin from "./main"; // unavoidable
 
 import { markRemotelySaveModal, stringToFragment } from "./misc";
@@ -19,7 +19,7 @@ export class SyncAlgoV3Modal extends Modal {
   onOpen() {
     markRemotelySaveModal(this);
     const { contentEl } = this;
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 

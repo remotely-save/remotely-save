@@ -1,6 +1,11 @@
 import { nanoid } from "nanoid";
 import PQueue from "p-queue";
-import type { Entity } from "../../src/baseTypes";
+import type {
+  CheckConnectCallbackFunc,
+  Entity,
+  ErrorCallbackFunc,
+  SaveConfigFunc,
+} from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
 import { unixTimeToStr, withRetryOn429 } from "../../src/misc";
 import {
@@ -66,7 +71,10 @@ interface AuthResFail {
 /**
  * https://yandex.com/dev/id/doc/en/codes/code-url#token
  */
-export const sendAuthReq = async (authCode: string, errorCallBack: any) => {
+export const sendAuthReq = async (
+  authCode: string,
+  errorCallBack?: ErrorCallbackFunc
+) => {
   try {
     const k = {
       code: authCode,
@@ -126,8 +134,8 @@ export const sendRefreshTokenReq = async (refreshToken: string) => {
 
 export const setConfigBySuccessfullAuthInplace = async (
   config: YandexDiskConfig,
-  authRes: any,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  authRes: AuthResSucc,
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   if (authRes.access_token === undefined || authRes.access_token === "") {
     throw Error(
@@ -248,12 +256,12 @@ export class FakeFsYandexDisk extends FakeFs {
   yandexDiskConfig: YandexDiskConfig;
   remoteBaseDir: string;
   vaultFolderExists: boolean;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
 
   constructor(
     yandexDiskConfig: YandexDiskConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "yandexdisk";
@@ -376,7 +384,7 @@ export class FakeFsYandexDisk extends FakeFs {
     let total = 100;
     // TODO: once we know the total in the first loop, we can run the list in parallel
     do {
-      const k = await this.withRetry(() => 
+      const k = await this.withRetry(() =>
         client.diskResources(p, FIELDS_FOR_RESOURCE, limit, offset)
       );
       entities.push(
@@ -394,7 +402,7 @@ export class FakeFsYandexDisk extends FakeFs {
     await this._init();
     const client = new YandexApi(await this._getAccessToken());
     const p = getYandexDiskPath(key, this.remoteBaseDir);
-    const r = await this.withRetry(() => 
+    const r = await this.withRetry(() =>
       client.diskResources(p, FIELDS_FOR_RESOURCE)
     );
     const entity = fromResourceToEntity(r, this.remoteBaseDir);
@@ -411,11 +419,9 @@ export class FakeFsYandexDisk extends FakeFs {
     const client = new YandexApi(await this._getAccessToken());
     const p = getYandexDiskPath(key, this.remoteBaseDir);
     // create
-    await this.withRetry(() => 
-      client.diskResourcesPut(p, FIELDS_FOR_RESOURCE)
-    );
+    await this.withRetry(() => client.diskResourcesPut(p, FIELDS_FOR_RESOURCE));
     // patch?
-    const custom: Record<string, string> = {};
+    const custom: Record<string, string | undefined> = {};
     if (mtime !== undefined) {
       custom["rclone_modified"] = unixTimeToStr(mtime, true);
     }
@@ -423,9 +429,7 @@ export class FakeFsYandexDisk extends FakeFs {
       custom["rclone_created"] = unixTimeToStr(ctime, true);
     }
     if (Object.keys(custom).length > 0) {
-      await this.withRetry(() => 
-        client.diskResourcesPatch(p, custom)
-      );
+      await this.withRetry(() => client.diskResourcesPatch(p, custom));
     }
     const entity = await this.stat(key);
     // console.debug(`mkdir ${key} finish, ${JSON.stringify(entity)}`)
@@ -442,12 +446,10 @@ export class FakeFsYandexDisk extends FakeFs {
     await this._init();
     const client = new YandexApi(await this._getAccessToken());
     const p = getYandexDiskPath(key, this.remoteBaseDir);
-    await this.withRetry(() => 
-      client.diskResoucesUpload(p, content, true)
-    );
+    await this.withRetry(() => client.diskResoucesUpload(p, content, true));
     // console.debug(`writeFile ${key} upload succ`)
     // patch?
-    const custom: Record<string, string> = {};
+    const custom: Record<string, string | undefined> = {};
     if (mtime !== undefined) {
       custom["rclone_modified"] = unixTimeToStr(mtime, true);
     }
@@ -455,9 +457,7 @@ export class FakeFsYandexDisk extends FakeFs {
       custom["rclone_created"] = unixTimeToStr(ctime, true);
     }
     if (Object.keys(custom).length > 0) {
-      await this.withRetry(() => 
-        client.diskResourcesPatch(p, custom)
-      );
+      await this.withRetry(() => client.diskResourcesPatch(p, custom));
     }
     // console.debug(`writeFile ${key} patch succ`)
     const entity = await this.stat(key);
@@ -470,9 +470,7 @@ export class FakeFsYandexDisk extends FakeFs {
     await this._init();
     const client = new YandexApi(await this._getAccessToken());
     const p = getYandexDiskPath(key, this.remoteBaseDir);
-    const content = await this.withRetry(() => 
-      client.diskResoucesDownload(p)
-    );
+    const content = await this.withRetry(() => client.diskResoucesDownload(p));
     // console.debug(`readFile ${key} finish, length=${content.byteLength}`)
     return content;
   }
@@ -486,12 +484,12 @@ export class FakeFsYandexDisk extends FakeFs {
     await this._init();
     const client = new YandexApi(await this._getAccessToken());
     const p = getYandexDiskPath(key, this.remoteBaseDir);
-    await this.withRetry(() => 
-      client.diskResourcesDelete(p, false)
-    );
+    await this.withRetry(() => client.diskResourcesDelete(p, false));
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     // if we can init, we can connect
     try {
       await this._init();
@@ -511,7 +509,7 @@ export class FakeFsYandexDisk extends FakeFs {
   /**
    * https://yandex.com/dev/id/doc/en/tokens/token-invalidate
    */
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     await fetch(`https://oauth.yandex.com/revoke_token`, {
       method: "POST",
       headers: {

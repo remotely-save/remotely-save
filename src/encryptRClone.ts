@@ -7,14 +7,13 @@ import {
 import { rechunkAsyncIterable } from "./fsAll";
 import { bufferToArrayBuffer } from "./misc";
 
-// @ts-ignore
 import EncryptWorker from "./encryptRClone.worker";
 
 interface RecvMsg {
   status: "ok" | "error";
   outputName?: string;
   outputContent?: ArrayBuffer;
-  error?: any;
+  error?: unknown;
 }
 
 export const getSizeFromOrigToEnc = encryptedSize;
@@ -44,7 +43,7 @@ export class CipherRclone {
     // console.debug("begin creating EncryptWorker");
     this.workers = [];
     for (let i = 0; i < workerNum; ++i) {
-      this.workers.push(new (EncryptWorker as any)() as Worker);
+      this.workers.push(new EncryptWorker());
     }
 
     // console.debug("finish creating EncryptWorker");
@@ -277,39 +276,40 @@ export class CipherRclone {
   async *decryptStream(
     encChunks: AsyncIterable<Uint8Array>
   ): AsyncGenerator<Uint8Array> {
-    let headerBuf = new Uint8Array(RCLONE_HEADER_SIZE);
+    const headerBuf = new Uint8Array(RCLONE_HEADER_SIZE);
     let headerFilled = 0;
     let initialNonce: Uint8Array | undefined = undefined;
 
-    const stripHeaderAndForward = async function* (): AsyncGenerator<Uint8Array> {
-      for await (const piece of encChunks) {
-        if (piece === undefined || piece.byteLength === 0) {
-          continue;
+    const stripHeaderAndForward =
+      async function* (): AsyncGenerator<Uint8Array> {
+        for await (const piece of encChunks) {
+          if (piece === undefined || piece.byteLength === 0) {
+            continue;
+          }
+          if (headerFilled < RCLONE_HEADER_SIZE) {
+            const need = RCLONE_HEADER_SIZE - headerFilled;
+            const take = Math.min(need, piece.byteLength);
+            headerBuf.set(piece.subarray(0, take), headerFilled);
+            headerFilled += take;
+            if (headerFilled === RCLONE_HEADER_SIZE) {
+              for (let i = 0; i < RCLONE_MAGIC_BYTES.byteLength; i++) {
+                if (headerBuf[i] !== RCLONE_MAGIC_BYTES[i]) {
+                  throw new Error("not an encrypted file - bad magic string");
+                }
+              }
+              initialNonce = headerBuf.slice(8, RCLONE_HEADER_SIZE);
+            }
+            if (piece.byteLength > take) {
+              yield piece.subarray(take);
+            }
+          } else {
+            yield piece;
+          }
         }
         if (headerFilled < RCLONE_HEADER_SIZE) {
-          const need = RCLONE_HEADER_SIZE - headerFilled;
-          const take = Math.min(need, piece.byteLength);
-          headerBuf.set(piece.subarray(0, take), headerFilled);
-          headerFilled += take;
-          if (headerFilled === RCLONE_HEADER_SIZE) {
-            for (let i = 0; i < RCLONE_MAGIC_BYTES.byteLength; i++) {
-              if (headerBuf[i] !== RCLONE_MAGIC_BYTES[i]) {
-                throw new Error("not an encrypted file - bad magic string");
-              }
-            }
-            initialNonce = headerBuf.slice(8, RCLONE_HEADER_SIZE);
-          }
-          if (piece.byteLength > take) {
-            yield piece.subarray(take);
-          }
-        } else {
-          yield piece;
+          throw new Error("file is too short to be encrypted");
         }
-      }
-      if (headerFilled < RCLONE_HEADER_SIZE) {
-        throw new Error("file is too short to be encrypted");
-      }
-    };
+      };
 
     const cipherBatchSize = RCLONE_BLOCKS_PER_STREAM_BATCH * RCLONE_BLOCK_SIZE; // 5,244,160 bytes
     let blockOffset = 0;
@@ -317,7 +317,9 @@ export class CipherRclone {
       stripHeaderAndForward(),
       cipherBatchSize
     )) {
-      const framed = new Uint8Array(RCLONE_HEADER_SIZE + cipherBatch.byteLength);
+      const framed = new Uint8Array(
+        RCLONE_HEADER_SIZE + cipherBatch.byteLength
+      );
       framed.set(RCLONE_MAGIC_BYTES, 0);
       const batchNonce = initialNonce!.slice();
       addRCloneNonce(blockOffset, batchNonce);

@@ -1,45 +1,61 @@
 import { strict as assert } from "assert";
 
-import type { RemotelySavePluginSettings } from "../src/baseTypes";
+import type {
+  AzureBlobStorageConfig,
+  BoxConfig,
+  GoogleDriveConfig,
+  KoofrConfig,
+  OnedriveFullConfig,
+  PCloudConfig,
+  YandexDiskConfig,
+} from "../pro/src/baseTypesPro";
+import type {
+  DropboxConfig,
+  OnedriveConfig,
+  RemotelySavePluginSettings,
+  S3Config,
+  WebdavConfig,
+  WebdisConfig,
+} from "../src/baseTypes";
 import { messyConfigToNormal, normalConfigToMessy } from "../src/configPersist";
 
 const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: {
     s3AccessKeyID: "acc",
-  } as any,
+  } as Partial<S3Config> as S3Config,
   webdav: {
     address: "addr",
-  } as any,
+  } as Partial<WebdavConfig> as WebdavConfig,
   dropbox: {
     username: "测试中文",
-  } as any,
+  } as Partial<DropboxConfig> as DropboxConfig,
   onedrive: {
     username: "test 🍎 emoji",
-  } as any,
+  } as Partial<OnedriveConfig> as OnedriveConfig,
   onedrivefull: {
     username: "test 🍎 emoji",
-  } as any,
+  } as Partial<OnedriveFullConfig> as OnedriveFullConfig,
   webdis: {
     address: "addr",
-  } as any,
+  } as Partial<WebdisConfig> as WebdisConfig,
   googledrive: {
     refreshToken: "xxx",
-  } as any,
+  } as Partial<GoogleDriveConfig> as GoogleDriveConfig,
   box: {
     refreshToken: "xxx",
-  } as any,
+  } as Partial<BoxConfig> as BoxConfig,
   pcloud: {
     accessToken: "xxx",
-  } as any,
+  } as Partial<PCloudConfig> as PCloudConfig,
   yandexdisk: {
     refreshToken: "xxx",
-  } as any,
+  } as Partial<YandexDiskConfig> as YandexDiskConfig,
   koofr: {
     refreshToken: "xxx",
-  } as any,
+  } as Partial<KoofrConfig> as KoofrConfig,
   azureblobstorage: {
     containerSasUrl: "http://127.0.0.1",
-  } as any,
+  } as Partial<AzureBlobStorageConfig> as AzureBlobStorageConfig,
   password: "password",
   serviceType: "s3",
   currLogLevel: "info",

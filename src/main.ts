@@ -94,7 +94,7 @@ import { DEFAULT_S3_CONFIG } from "./fsS3";
 import { DEFAULT_WEBDAV_CONFIG } from "./fsWebdav";
 import { DEFAULT_WEBDIS_CONFIG } from "./fsWebdis";
 import { I18n } from "./i18n";
-import type { LangTypeAndAuto, TransItemType } from "./i18n";
+import type { LangTypeAndAuto, TransFunc } from "./i18n";
 import { importQrCodeUri } from "./importExport";
 import {
   type InternalDBs,
@@ -192,7 +192,7 @@ const getIconSvg = () => {
 };
 
 const getStatusBarShortMsgFromSyncSource = (
-  t: (x: TransItemType, vars?: any) => string,
+  t: TransFunc,
   s: SyncTriggerSourceType | undefined
 ) => {
   if (s === undefined) {
@@ -291,7 +291,7 @@ export default class RemotelySavePlugin extends Plugin {
       this.settings.encryptionMethod ?? "rclone-base64"
     );
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.i18n.t(x, vars);
     };
 
@@ -485,7 +485,7 @@ export default class RemotelySavePlugin extends Plugin {
       realCounter: number,
       realTotalCount: number,
       pathName: string,
-      decision: string
+      decision: string | undefined
     ) => {
       this.setCurrSyncMsg(
         t,
@@ -577,7 +577,7 @@ export default class RemotelySavePlugin extends Plugin {
       this.settings.lang = lang;
       await this.saveSettings();
     });
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.i18n.t(x, vars);
     };
 
@@ -600,9 +600,11 @@ export default class RemotelySavePlugin extends Plugin {
         vaultRandomIDFromOldConfigFile,
         profileID
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       new Notice(
-        err?.message ?? "error of prepareDBAndVaultRandomID",
+        err instanceof Error
+          ? err.message
+          : "error of prepareDBAndVaultRandomID",
         10 * 1000
       );
       throw err;
@@ -670,7 +672,7 @@ export default class RemotelySavePlugin extends Plugin {
             this.settings.dropbox.clientID,
             this.oauth2Info.verifier,
             inputParams.code,
-            async (e: any) => {
+            async (e: unknown) => {
               new Notice(t("protocol_dropbox_connect_fail"));
               new Notice(`${e}`);
               throw e;
@@ -756,14 +758,14 @@ export default class RemotelySavePlugin extends Plugin {
             this.settings.onedrive.authority,
             inputParams.code,
             this.oauth2Info.verifier,
-            async (e: any) => {
+            async (e: unknown) => {
               new Notice(t("protocol_onedrive_connect_fail"));
               new Notice(`${e}`);
               return; // throw?
             }
           );
 
-          if ((rsp as any).error !== undefined) {
+          if (rsp === undefined || rsp.error !== undefined) {
             new Notice(`${JSON.stringify(rsp)}`);
             throw Error(`${JSON.stringify(rsp)}`);
           }
@@ -840,14 +842,14 @@ export default class RemotelySavePlugin extends Plugin {
             this.settings.onedrivefull.authority,
             inputParams.code,
             this.oauth2Info.verifier,
-            async (e: any) => {
+            async (e: unknown) => {
               new Notice(t("protocol_onedrivefull_connect_fail"));
               new Notice(`${e}`);
               return; // throw?
             }
           );
 
-          if ((rsp as any).error !== undefined) {
+          if (rsp === undefined || rsp.error !== undefined) {
             new Notice(`${JSON.stringify(rsp)}`);
             throw Error(`${JSON.stringify(rsp)}`);
           }
@@ -920,7 +922,7 @@ export default class RemotelySavePlugin extends Plugin {
         const authRes = await sendAuthReqPro(
           this.oauth2Info.verifier || "verifier",
           inputParams.code,
-          async (e: any) => {
+          async (e: unknown) => {
             new Notice(t("protocol_pro_connect_fail"));
             new Notice(`${e}`);
             throw e;
@@ -931,7 +933,7 @@ export default class RemotelySavePlugin extends Plugin {
         const self = this;
         await setConfigBySuccessfullAuthInplacePro(
           this.settings.pro!,
-          authRes,
+          authRes!,
           () => self.saveSettings()
         );
 
@@ -990,7 +992,7 @@ export default class RemotelySavePlugin extends Plugin {
         console.debug(inputParams);
         const authRes = await sendAuthReqBox(
           inputParams.code,
-          async (e: any) => {
+          async (e: unknown) => {
             new Notice(t("protocol_box_connect_fail"));
             new Notice(`${e}`);
             throw e;
@@ -1001,7 +1003,7 @@ export default class RemotelySavePlugin extends Plugin {
         const self = this;
         await setConfigBySuccessfullAuthInplaceBox(
           this.settings.box!,
-          authRes,
+          authRes!,
           () => self.saveSettings()
         );
 
@@ -1047,7 +1049,7 @@ export default class RemotelySavePlugin extends Plugin {
         const authRes = await sendAuthReqPCloud(
           inputParams.hostname,
           inputParams.code,
-          async (e: any) => {
+          async (e: unknown) => {
             new Notice(t("protocol_pcloud_connect_fail"));
             new Notice(`${e}`);
             throw e;
@@ -1104,7 +1106,7 @@ export default class RemotelySavePlugin extends Plugin {
         console.debug(inputParams);
         const authRes = await sendAuthReqYandexDisk(
           inputParams.code,
-          async (e: any) => {
+          async (e: unknown) => {
             new Notice(t("protocol_yandexdisk_connect_fail"));
             new Notice(`${e}`);
             throw e;
@@ -1115,7 +1117,7 @@ export default class RemotelySavePlugin extends Plugin {
         const self = this;
         await setConfigBySuccessfullAuthInplaceYandexDisk(
           this.settings.yandexdisk!,
-          authRes,
+          authRes!,
           () => self.saveSettings()
         );
 
@@ -1161,7 +1163,7 @@ export default class RemotelySavePlugin extends Plugin {
         const authRes = await sendAuthReqKoofr(
           this.settings.koofr.api,
           inputParams.code,
-          async (e: any) => {
+          async (e: unknown) => {
             new Notice(t("protocol_koofr_connect_fail"));
             new Notice(`${e}`);
             throw e;
@@ -1953,7 +1955,7 @@ export default class RemotelySavePlugin extends Plugin {
 
   enableCheckingFileStat() {
     this.app.workspace.onLayoutReady(() => {
-      const t = (x: TransItemType, vars?: any) => {
+      const t: TransFunc = (x, vars) => {
         return this.i18n.t(x, vars);
       };
       this.registerEvent(
@@ -2006,12 +2008,12 @@ export default class RemotelySavePlugin extends Plugin {
   }
 
   setCurrSyncMsg(
-    t: (x: TransItemType, vars?: any) => string,
+    t: TransFunc,
     s: SyncTriggerSourceType,
     i: number,
     totalCount: number,
     pathName: string,
-    decision: string,
+    decision: string | undefined,
     triggerSource: SyncTriggerSourceType
   ) {
     const L = `${totalCount}`.length;
@@ -2040,7 +2042,7 @@ export default class RemotelySavePlugin extends Plugin {
     // console.debug(lastSuccessSyncMillis);
     // console.debug(lastFailedSyncMillis);
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.i18n.t(x, vars);
     };
 

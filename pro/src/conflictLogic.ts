@@ -6,6 +6,7 @@ import isEqual from "lodash/isEqual";
 //   parsePatch,
 // } from "@sanity/diff-match-patch";
 import {
+  type ILCSResult,
   LCS,
   diff3Merge,
   diffComm,
@@ -55,14 +56,14 @@ function mergeDigInModified(a: string, o: string, b: string) {
 function getLCSText(a: string, b: string) {
   const aa = a.split("\n");
   const bb = b.split("\n");
-  let raw = LCS(aa, bb);
+  let raw: ILCSResult | null = LCS(aa, bb);
 
   const k: string[] = [];
 
   do {
     k.unshift(aa[raw.buffer1index]);
 
-    raw = raw.chain as any;
+    raw = raw.chain;
   } while (raw !== null && raw !== undefined && raw.buffer1index !== -1);
 
   return k.join("\n");
@@ -244,8 +245,8 @@ async function tryDuplicateFileForSameSizes(
   key2: string,
   fsLocal: FakeFs,
   fsRemote: FakeFs,
-  uploadCallback: (entity: Entity | undefined) => Promise<any>,
-  downloadCallback: (entity: Entity | undefined) => Promise<any>
+  uploadCallback: (entity: Entity | undefined) => Promise<void>,
+  downloadCallback: (entity: Entity | undefined) => Promise<void>
 ) {
   console.debug(`tryDuplicateFileForSameSizes: ${key}`);
 
@@ -307,8 +308,8 @@ async function tryDuplicateFileForDiffSizes(
   key2: string,
   fsLocal: FakeFs,
   fsRemote: FakeFs,
-  uploadCallback: (entity: Entity | undefined) => Promise<any>,
-  downloadCallback: (entity: Entity | undefined) => Promise<any>
+  uploadCallback: (entity: Entity | undefined) => Promise<void>,
+  downloadCallback: (entity: Entity | undefined) => Promise<void>
 ) {
   console.debug(`tryDuplicateFileForDiffSizes: ${key}`);
 
@@ -344,8 +345,8 @@ export async function tryDuplicateFile(
   key: string,
   fsLocal: FakeFs,
   fsRemote: FakeFs,
-  uploadCallback: (entity: Entity | undefined) => Promise<any>,
-  downloadCallback: (entity: Entity | undefined) => Promise<any>
+  uploadCallback: (entity: Entity | undefined) => Promise<void>,
+  downloadCallback: (entity: Entity | undefined) => Promise<void>
 ) {
   let key2 = getFileRenameForDup(key);
   let usable = false;

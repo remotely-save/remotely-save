@@ -7,7 +7,10 @@ import { FakeFsAzureBlobStorage } from "../src/fsAzureBlobStorage";
 
 class MemoryEncryptedLikeFs extends FakeFs {
   kind = "memory";
-  files = new Map<string, { buf: ArrayBuffer; mtime: number; isEncryptedRemote: boolean }>();
+  files = new Map<
+    string,
+    { buf: ArrayBuffer; mtime: number; isEncryptedRemote: boolean }
+  >();
   constructor(private isEncryptedRemote: boolean) {
     super();
   }
@@ -48,7 +51,11 @@ class MemoryEncryptedLikeFs extends FakeFs {
   async mkdir(key: string): Promise<Entity> {
     throw new Error("not implemented");
   }
-  async writeFile(key: string, content: ArrayBuffer, mtime: number): Promise<Entity> {
+  async writeFile(
+    key: string,
+    content: ArrayBuffer,
+    mtime: number
+  ): Promise<Entity> {
     this.files.set(key, {
       buf: content,
       mtime,
@@ -115,7 +122,11 @@ describe("Local audit bug fixes", () => {
         },
       } as unknown as RemotelySavePluginSettings;
 
-      const ok = await checkProRunnableAndFixInplace(settings, "0.5.26", async () => {});
+      const ok = await checkProRunnableAndFixInplace(
+        settings,
+        "0.5.26",
+        async () => {}
+      );
       assert.equal(ok, true);
       assert.equal(fetchCalled, false);
     } finally {
@@ -150,7 +161,11 @@ describe("Local audit bug fixes", () => {
       } as unknown as RemotelySavePluginSettings;
 
       assert.equal(
-        await checkProRunnableAndFixInplace(validSettings, "0.5.26", async () => {}),
+        await checkProRunnableAndFixInplace(
+          validSettings,
+          "0.5.26",
+          async () => {}
+        ),
         true
       );
 
@@ -206,7 +221,8 @@ describe("Local audit bug fixes", () => {
   it("lists Azure blobs using inline listBlobsFlat properties without N getProperties() calls", async () => {
     const fsAzure = new FakeFsAzureBlobStorage(
       {
-        containerSasUrl: "https://example.blob.core.windows.net/container?sv=2022-11-02",
+        containerSasUrl:
+          "https://example.blob.core.windows.net/container?sv=2022-11-02",
         containerName: "container",
         remotePrefix: "vault",
         generateFolderObject: false,
@@ -238,10 +254,13 @@ describe("Local audit bug fixes", () => {
           throw new Error("getProperties should not be called during walk()");
         },
       }),
-    } as any;
+    } as unknown as FakeFsAzureBlobStorage["containerClient"];
 
     const entities = await fsAzure.walk();
     assert.equal(getPropertiesCalls, 0);
-    assert.equal(entities.some((e) => e.key === "folder/a.md" && e.size === 123), true);
+    assert.equal(
+      entities.some((e) => e.key === "folder/a.md" && e.size === 123),
+      true
+    );
   });
 });

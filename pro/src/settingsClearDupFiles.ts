@@ -1,19 +1,19 @@
 import { type App, Modal, Notice, Setting } from "obsidian";
 import { FakeFsLocal } from "../../src/fsLocal";
-import type { TransItemType } from "../../src/i18n";
+import type { TransFunc } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
 import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { clearDupFiles, getDupFiles } from "./clearDupFiles";
 
 class ClearDupFilesModal extends Modal {
   readonly plugin: RemotelySavePlugin;
-  readonly t: (x: TransItemType, vars?: any) => string;
+  readonly t: TransFunc;
   readonly files: string[];
   readonly fsLocal: FakeFsLocal;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
-    t: (x: TransItemType, vars?: any) => string,
+    t: TransFunc,
     files: string[],
     fsLocal: FakeFsLocal
   ) {
@@ -62,7 +62,7 @@ class ClearDupFilesModal extends Modal {
 
 export const generateClearDupFilesSettingsPart = (
   containerEl: HTMLElement,
-  t: (x: TransItemType, vars?: any) => string,
+  t: TransFunc,
   app: App,
   plugin: RemotelySavePlugin
 ) => {

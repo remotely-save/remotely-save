@@ -2,8 +2,11 @@ import { nanoid } from "nanoid";
 import { requestUrl } from "obsidian";
 import pcloudSdk from "pcloud-sdk-js";
 import {
+  type CheckConnectCallbackFunc,
   type Entity,
+  type ErrorCallbackFunc,
   OAUTH2_FORCE_EXPIRE_MILLISECONDS,
+  type SaveConfigFunc,
 } from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
 import { getFolderLevels } from "../../src/misc";
@@ -13,6 +16,10 @@ import {
   PCLOUD_CLIENT_SECRET,
   type PCloudConfig,
 } from "./baseTypesPro";
+
+declare global {
+  var locationid: number | undefined;
+}
 
 export const DEFAULT_PCLOUD_CONFIG: PCloudConfig = {
   accessToken: "",
@@ -60,7 +67,7 @@ interface AuthResSucc {
 export const sendAuthReq = async (
   hostname: string,
   authCode: string,
-  errorCallBack: any
+  errorCallBack?: ErrorCallbackFunc
 ) => {
   const clientID = PCLOUD_CLIENT_ID ?? "";
   const clientSecret = PCLOUD_CLIENT_SECRET ?? "";
@@ -96,7 +103,7 @@ export const setConfigBySuccessfullAuthInplace = async (
   config: PCloudConfig,
   authAllowFirstRes: AuthAllowFirstRes,
   authRes: AuthResSucc | undefined,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   if (authRes === undefined) {
     throw Error(
@@ -297,7 +304,7 @@ export class FakeFsPCloud extends FakeFs {
   pCloudConfig: PCloudConfig;
   remoteBaseDir: string;
   vaultFolderExists: boolean;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
 
   keyToPCloudEntity: Record<string, PCloudEntity>;
   baseDirID: number;
@@ -307,7 +314,7 @@ export class FakeFsPCloud extends FakeFs {
   constructor(
     pCloudConfig: PCloudConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "pcloud";
@@ -318,7 +325,7 @@ export class FakeFsPCloud extends FakeFs {
     this.keyToPCloudEntity = {};
     this.baseDirID = 0;
 
-    (global as any).locationid = pCloudConfig.locationid; // why?? pcloud, why??
+    global.locationid = pCloudConfig.locationid; // why?? pcloud, why??
     this.client = pcloudSdk.createClient(pCloudConfig.accessToken);
   }
 
@@ -602,7 +609,9 @@ export class FakeFsPCloud extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     // if we can init, we can connect
     try {
       await this._init();
@@ -619,7 +628,7 @@ export class FakeFsPCloud extends FakeFs {
     throw new Error("Method not implemented.");
   }
 
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     await this._init();
     throw new Error("Method not implemented.");
   }

@@ -6,7 +6,12 @@ import { entries } from "lodash";
 import * as mime from "mime-types";
 import { requestUrl } from "obsidian";
 import PQueue from "p-queue";
-import { DEFAULT_CONTENT_TYPE, type Entity } from "../../src/baseTypes";
+import {
+  type CheckConnectCallbackFunc,
+  DEFAULT_CONTENT_TYPE,
+  type Entity,
+  type SaveConfigFunc,
+} from "../../src/baseTypes";
 import {
   DEFAULT_STREAM_CHUNK_SIZE,
   FakeFs,
@@ -96,6 +101,14 @@ interface GDEntity extends Entity {
   isFolder: boolean;
 }
 
+interface GoogleDriveFileCreateMetadata {
+  name: string;
+  mimeType?: string;
+  modifiedTime?: string;
+  createdTime?: string;
+  parents?: string[];
+}
+
 /**
  * https://developers.google.com/identity/protocols/oauth2/web-server#httprest_7
  * @param refreshToken
@@ -177,7 +190,7 @@ export class FakeFsGoogleDrive extends FakeFs {
   googleDriveConfig: GoogleDriveConfig;
   remoteBaseDir: string;
   vaultFolderExists: boolean;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
 
   keyToGDEntity: Record<string, GDEntity>;
 
@@ -186,7 +199,7 @@ export class FakeFsGoogleDrive extends FakeFs {
   constructor(
     googleDriveConfig: GoogleDriveConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "googledrive";
@@ -227,7 +240,7 @@ export class FakeFsGoogleDrive extends FakeFs {
       } else {
         // wait, we need to create the folder!
         console.debug(`we need to create the base dir ${this.remoteBaseDir}`);
-        const meta: any = {
+        const meta: GoogleDriveFileCreateMetadata = {
           mimeType: FOLDER_MIME_TYPE,
           name: this.remoteBaseDir,
         };
@@ -461,7 +474,7 @@ export class FakeFsGoogleDrive extends FakeFs {
     let folderItselfWithoutSlash = folderLevels[folderLevels.length - 1];
     folderItselfWithoutSlash = folderItselfWithoutSlash.split("/").pop()!;
 
-    const meta: any = {
+    const meta: GoogleDriveFileCreateMetadata = {
       mimeType: FOLDER_MIME_TYPE,
       modifiedTime: unixTimeToStr(mtime, true),
       createdTime: unixTimeToStr(ctime, true),
@@ -531,7 +544,7 @@ export class FakeFsGoogleDrive extends FakeFs {
 
     if (content.byteLength <= 5 * 1024 * 1024) {
       const formData = new FormData();
-      const meta: any = {
+      const meta: GoogleDriveFileCreateMetadata = {
         name: fileItself,
         modifiedTime: unixTimeToStr(mtime, true),
         createdTime: unixTimeToStr(ctime, true),
@@ -569,7 +582,7 @@ export class FakeFsGoogleDrive extends FakeFs {
       this.keyToGDEntity[key] = entity;
       return entity;
     } else {
-      const meta: any = {
+      const meta: GoogleDriveFileCreateMetadata = {
         name: fileItself,
         modifiedTime: unixTimeToStr(mtime, true),
         createdTime: unixTimeToStr(ctime, true),
@@ -737,7 +750,7 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
 
     const fileItself = key.split("/").pop()!;
-    const meta: any = {
+    const meta: GoogleDriveFileCreateMetadata = {
       name: fileItself,
       modifiedTime: unixTimeToStr(mtime, true),
       createdTime: unixTimeToStr(ctime, true),
@@ -850,7 +863,11 @@ export class FakeFsGoogleDrive extends FakeFs {
         );
       }
       const arr = new Uint8Array(await res1.arrayBuffer());
-      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+      if (
+        offset === 0 &&
+        arr.byteLength === totalSize &&
+        totalSize > expectedLen
+      ) {
         yield arr;
         return;
       }
@@ -895,7 +912,9 @@ export class FakeFsGoogleDrive extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     // if we can init, we can connect
     try {
       await this._init();
@@ -914,7 +933,7 @@ export class FakeFsGoogleDrive extends FakeFs {
   /**
    * https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke
    */
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<boolean> {
     const x = await fetch(
       `https://oauth2.googleapis.com/revoke?token=${this._getAccessToken()}`,
       {

@@ -181,7 +181,7 @@ describe("Misc: get dirname", () => {
 describe("Misc: extract svg", () => {
   beforeEach(() => {
     const fakeBrowser = new JSDOM("");
-    global.window = fakeBrowser.window as any;
+    global.window = fakeBrowser.window as unknown as Window & typeof globalThis;
   });
 
   it("should extract rect from svg correctly", () => {
@@ -295,7 +295,7 @@ describe("Misc: split chunk ranges", () => {
 
   it("should return nothing for 0 input", () => {
     let input: [number, number] = [0, 1];
-    let output: any = [];
+    let output: Array<{ start: number; end: number }> = [];
     assert.deepStrictEqual(output, misc.splitFileSizeToChunkRanges(...input));
 
     input = [0, 100];
@@ -441,7 +441,7 @@ describe("Misc: check valid file names", () => {
 
 describe("Misc: Dropbox: should fix the folder name cases", () => {
   it("should do nothing on empty folders", () => {
-    const input: any[] = [];
+    const input: Array<{ keyRaw: string }> = [];
     assert.equal(misc.fixEntityListCasesInplace(input).length, 0);
   });
 

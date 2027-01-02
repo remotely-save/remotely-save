@@ -1,15 +1,18 @@
-// @ts-ignore
-import {
-  Events,
-  createInMemoryInternalDBs,
-} from "./static_assets/obsidianRuntimeMock.mjs";
+import { createInMemoryInternalDBs } from "./static_assets/obsidianRuntimeMock.mjs";
 
 import { strict as assert } from "assert";
+import type { App, Events as ObsidianEvents, PluginManifest } from "obsidian";
+import type {
+  RemotelySavePluginSettings,
+  SyncTriggerSourceType,
+} from "../src/baseTypes";
+import { upsertLastSuccessSyncTimeByVault } from "../src/localdb";
 import RemotelySavePlugin, {
   SYNC_ON_SAVE_MIN_DELAY_MS,
   resolveSyncOnSaveDelayMs,
 } from "../src/main";
-import { upsertLastSuccessSyncTimeByVault } from "../src/localdb";
+
+type EventHandler = (...args: unknown[]) => unknown;
 
 describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)", () => {
   it("normalizes legacy and custom syncOnSaveAfterMilliseconds values safely", () => {
@@ -35,12 +38,16 @@ describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)
     const timers = new Map<number, { due: number; cb: () => void }>();
 
     Date.now = () => fakeNow;
-    (globalThis as any).setTimeout = (cb: () => void, ms = 0) => {
+    const timerGlobal = globalThis as unknown as {
+      setTimeout: (cb: () => void, ms?: number) => number;
+      clearTimeout: (id: number) => void;
+    };
+    timerGlobal.setTimeout = (cb: () => void, ms = 0) => {
       const id = nextTimerId++;
       timers.set(id, { due: fakeNow + Number(ms), cb });
       return id;
     };
-    (globalThis as any).clearTimeout = (id: number) => {
+    timerGlobal.clearTimeout = (id: number) => {
       timers.delete(id);
     };
 
@@ -71,19 +78,19 @@ describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)
     };
 
     try {
-      const vaultListeners = new Map<string, Set<(...args: any[]) => any>>();
+      const vaultListeners = new Map<string, Set<EventHandler>>();
       const activeFile = { path: "note.md", stat: { mtime: fakeNow } };
       const app = {
         vault: {
           configDir: ".obsidian",
-          on(evt: string, fn: (...args: any[]) => any) {
+          on(evt: string, fn: EventHandler) {
             if (!vaultListeners.has(evt)) {
               vaultListeners.set(evt, new Set());
             }
             vaultListeners.get(evt)!.add(fn);
             return { evt, fn };
           },
-          off(evt: string, fn: (...args: any[]) => any) {
+          off(evt: string, fn: EventHandler) {
             vaultListeners.get(evt)?.delete(fn);
           },
         },
@@ -97,36 +104,39 @@ describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)
         },
       };
 
-      const plugin = new RemotelySavePlugin(app as any, {
-        id: "remotely-save",
-        name: "Remotely Save",
-        version: "0.5.27",
-      } as any);
-      const syncEventListeners = new Map<string, Set<(...args: any[]) => any>>();
-      plugin.db = createInMemoryInternalDBs() as any;
+      const plugin = new RemotelySavePlugin(
+        app as unknown as App,
+        {
+          id: "remotely-save",
+          name: "Remotely Save",
+          version: "0.5.27",
+        } as Partial<PluginManifest> as PluginManifest
+      );
+      const syncEventListeners = new Map<string, Set<EventHandler>>();
+      plugin.db = createInMemoryInternalDBs();
       plugin.vaultRandomID = "vault-debounce-test";
       plugin.isSyncing = false;
       plugin.hasPendingSyncOnSave = false;
       plugin.syncEvent = {
-        on(evt: string, fn: (...args: any[]) => any) {
+        on(evt: string, fn: EventHandler) {
           if (!syncEventListeners.has(evt)) {
             syncEventListeners.set(evt, new Set());
           }
           syncEventListeners.get(evt)!.add(fn);
           return { evt, fn };
         },
-        off(evt: string, fn: (...args: any[]) => any) {
+        off(evt: string, fn: EventHandler) {
           syncEventListeners.get(evt)?.delete(fn);
         },
-        trigger(evt: string, ...args: any[]) {
+        trigger(evt: string, ...args: unknown[]) {
           for (const fn of syncEventListeners.get(evt) ?? []) {
             fn(...args);
           }
         },
-      } as any;
+      } as unknown as ObsidianEvents;
       plugin.settings = {
         syncOnSaveAfterMilliseconds: 10000, // 10s debounce
-      } as any;
+      } as Partial<RemotelySavePluginSettings> as RemotelySavePluginSettings;
 
       await upsertLastSuccessSyncTimeByVault(
         plugin.db,
@@ -135,7 +145,7 @@ describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)
       );
 
       const syncCalls: string[] = [];
-      plugin.syncRun = async (source: any) => {
+      plugin.syncRun = async (source?: SyncTriggerSourceType) => {
         syncCalls.push(`${source}@${fakeNow}`);
       };
 
@@ -181,7 +191,11 @@ describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)
       await advanceTime(1000);
       emitModify();
       await advanceTime(15000);
-      assert.equal(syncCalls.length, 1, "must wait full 30s after interval change");
+      assert.equal(
+        syncCalls.length,
+        1,
+        "must wait full 30s after interval change"
+      );
       await advanceTime(15000);
       assert.equal(syncCalls.length, 2);
 
@@ -215,7 +229,11 @@ describe("Sync On Save idle debounce & configurable interval (#867, #979, #1050)
       emitModify();
       await plugin.onunload();
       await advanceTime(60000);
-      assert.equal(syncCalls.length, 3, "unloaded plugin must cancel pending debounce");
+      assert.equal(
+        syncCalls.length,
+        3,
+        "unloaded plugin must cancel pending debounce"
+      );
     } finally {
       Date.now = origDateNow;
       globalThis.setTimeout = origSetTimeout;

@@ -1,16 +1,15 @@
-// @ts-ignore
 import "./static_assets/obsidianRuntimeMock.mjs";
 
 import { strict as assert } from "assert";
 import http from "http";
 import cloneDeep from "lodash/cloneDeep";
 import { messyConfigToNormal, normalConfigToMessy } from "../src/configPersist";
+import { DEFAULT_S3_CONFIG, FakeFsS3, buildS3Credentials } from "../src/fsS3";
 import {
-  DEFAULT_S3_CONFIG,
-  FakeFsS3,
-  buildS3Credentials,
-} from "../src/fsS3";
-import { exportQrCodeUri, importQrCodeUri, parseUriByHand } from "../src/importExport";
+  exportQrCodeUri,
+  importQrCodeUri,
+  parseUriByHand,
+} from "../src/importExport";
 import { DEFAULT_SETTINGS } from "../src/main";
 
 describe("S3 optional STS Session Token support (#948)", () => {
@@ -56,7 +55,9 @@ describe("S3 optional STS Session Token support (#948)", () => {
 </ListBucketResult>`);
     });
 
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
     const port = (server.address() as { port: number }).port;
 
     try {

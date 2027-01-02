@@ -4,10 +4,13 @@ import random from "lodash/random";
 import { requestUrl } from "obsidian";
 import {
   COMMAND_CALLBACK_DROPBOX,
+  type CheckConnectCallbackFunc,
   DROPBOX_APP_KEY,
   type DropboxConfig,
   type Entity,
+  type ErrorCallbackFunc,
   OAUTH2_FORCE_EXPIRE_MILLISECONDS,
+  type SaveConfigFunc,
 } from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
 import {
@@ -250,7 +253,7 @@ export const getAuthUrlAndVerifier = async (
     : `obsidian://${COMMAND_CALLBACK_DROPBOX}`;
   const authUrl = (
     await auth.getAuthenticationUrl(
-      callback as any,
+      callback as unknown as string,
       undefined,
       "code",
       "offline",
@@ -280,7 +283,7 @@ export const sendAuthReq = async (
   appKey: string,
   verifier: string,
   authCode: string,
-  errorCallBack: any
+  errorCallBack?: ErrorCallbackFunc
 ) => {
   try {
     const resp1 = await fetch("https://api.dropboxapi.com/oauth2/token", {
@@ -329,7 +332,7 @@ export const sendRefreshTokenReq = async (
 export const setConfigBySuccessfullAuthInplace = async (
   config: DropboxConfig,
   authRes: DropboxSuccessAuthRes,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   console.info("start updating local info of Dropbox token");
 
@@ -362,7 +365,7 @@ export class FakeFsDropbox extends FakeFs {
   kind: "dropbox";
   dropboxConfig: DropboxConfig;
   remoteBaseDir: string;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
   dropbox!: Dropbox;
   vaultFolderExists: boolean;
   foldersCreatedBefore: Set<string>;
@@ -370,7 +373,7 @@ export class FakeFsDropbox extends FakeFs {
   constructor(
     dropboxConfig: DropboxConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "dropbox";
@@ -924,7 +927,11 @@ export class FakeFsDropbox extends FakeFs {
         throw new Error(`Dropbox Range download exhausted retries for ${key}`);
       }
       const arr = new Uint8Array(ab);
-      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+      if (
+        offset === 0 &&
+        arr.byteLength === totalSize &&
+        totalSize > expectedLen
+      ) {
         yield arr;
         return;
       }
@@ -956,14 +963,12 @@ export class FakeFsDropbox extends FakeFs {
     if (rsp === undefined) {
       throw Error(`unknown rsp from dropbox download: ${rsp}`);
     }
-    if ((rsp.result as any).fileBlob !== undefined) {
+    if (rsp.result.fileBlob !== undefined) {
       // we get a Blob
-      const content = (rsp.result as any).fileBlob as Blob;
-      return await content.arrayBuffer();
-    } else if ((rsp.result as any).fileBinary !== undefined) {
-      // we get a Buffer
-      const content = (rsp.result as any).fileBinary as Buffer;
-      return bufferToArrayBuffer(content);
+      return await rsp.result.fileBlob.arrayBuffer();
+    } else if (rsp.result.fileBinary !== undefined) {
+      // we get a Uint8Array / Buffer
+      return bufferToArrayBuffer(rsp.result.fileBinary);
     } else {
       throw Error(`unknown rsp from dropbox download: ${rsp}`);
     }
@@ -1009,7 +1014,9 @@ export class FakeFsDropbox extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     try {
       await this._init();
       const results = await this._statFromRoot(`/${this.remoteBaseDir}`);

@@ -95,7 +95,7 @@ export const parseUriByHand = (input: string) => {
 };
 
 export const importQrCodeUri = (
-  inputParams: any,
+  inputParams: Record<string, string> | UriParams,
   currentVaultName: string
 ): ProcessQrCodeResultType => {
   const params = inputParams as UriParams;

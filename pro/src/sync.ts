@@ -4,11 +4,13 @@ import PQueue from "p-queue";
 import XRegExp from "xregexp";
 import type {
   ConflictActionType,
+  DecisionTypeForMixedEntity,
   EmptyFolderCleanType,
   Entity,
   MixedEntity,
   RemotelySavePluginSettings,
   SUPPORTED_SERVICES_TYPE,
+  SaveConfigFunc,
   SyncDirectionType,
   SyncTriggerSourceType,
 } from "../../src/baseTypes";
@@ -1714,6 +1716,20 @@ const dispatchOperationToActualV3 = async (
   }
 };
 
+export type ProtectModifyPercentageErrorStrFunc = (
+  protectModifyPercentage: number,
+  realModifyDeleteCount: number,
+  allFilesCount: number
+) => string;
+
+export type CallbackSyncProcessFunc = (
+  s: SyncTriggerSourceType,
+  realCounter: number,
+  realTotalCount: number,
+  pathName: string,
+  decision: DecisionTypeForMixedEntity | undefined
+) => Promise<void> | void;
+
 export const doActualSync = async (
   mixedEntityMappings: Record<string, MixedEntity>,
   fsLocal: FakeFs,
@@ -1722,12 +1738,12 @@ export const doActualSync = async (
   profileID: string,
   concurrency: number,
   protectModifyPercentage: number,
-  getProtectModifyPercentageErrorStrFunc: any,
+  getProtectModifyPercentageErrorStrFunc: ProtectModifyPercentageErrorStrFunc,
   db: InternalDBs,
   profiler: Profiler | undefined,
   conflictAction: ConflictActionType,
   triggerSource: SyncTriggerSourceType,
-  callbackSyncProcess?: any
+  callbackSyncProcess?: CallbackSyncProcessFunc
 ) => {
   profiler?.addIndent();
   profiler?.insert("doActualSync: enter");
@@ -1821,7 +1837,8 @@ export const doActualSync = async (
       }
 
       const MOBILE_LARGE_FILE_BYTES = 15 * 1024 * 1024;
-      const isMobileLocal = (fsLocal as { isMobile?: boolean }).isMobile === true;
+      const isMobileLocal =
+        (fsLocal as { isMobile?: boolean }).isMobile === true;
       const hasLargeTransferOnMobile =
         isMobileLocal &&
         i === 3 &&
@@ -1935,18 +1952,24 @@ export async function syncer(
   configDir: string,
   settings: RemotelySavePluginSettings,
   pluginVersion: string,
-  configSaver: () => Promise<any>,
-  getProtectModifyPercentageErrorStrFunc: any,
+  configSaver: SaveConfigFunc,
+  getProtectModifyPercentageErrorStrFunc: ProtectModifyPercentageErrorStrFunc,
   markIsSyncingFunc: (isSyncing: boolean) => void,
-  notifyFunc?: (s: SyncTriggerSourceType, step: number) => Promise<any>,
-  errNotifyFunc?: (s: SyncTriggerSourceType, error: Error) => Promise<any>,
-  ribboonFunc?: (s: SyncTriggerSourceType, step: number) => Promise<any>,
+  notifyFunc?: (s: SyncTriggerSourceType, step: number) => Promise<void> | void,
+  errNotifyFunc?: (
+    s: SyncTriggerSourceType,
+    error: Error
+  ) => Promise<void> | void,
+  ribboonFunc?: (
+    s: SyncTriggerSourceType,
+    step: number
+  ) => Promise<void> | void,
   statusBarFunc?: (
     s: SyncTriggerSourceType,
     step: number,
     everythingOk: boolean
-  ) => any,
-  callbackSyncProcess?: any
+  ) => Promise<void> | void,
+  callbackSyncProcess?: CallbackSyncProcessFunc
 ) {
   console.info(`starting sync.`);
   markIsSyncingFunc(true);
@@ -2089,7 +2112,7 @@ export async function syncer(
         `finish step${step} (skip actual sync because of dry run)`
       );
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     profiler?.insert("start error branch");
     everythingOk = false;
     await errNotifyFunc?.(triggerSource, error as Error);

@@ -5,7 +5,7 @@ import { FakeFsKoofr } from "../pro/src/fsKoofr";
 import { FakeFsOnedriveFull } from "../pro/src/fsOnedriveFull";
 import { FakeFsPCloud } from "../pro/src/fsPCloud";
 import { FakeFsYandexDisk } from "../pro/src/fsYandexDisk";
-import type { RemotelySavePluginSettings } from "./baseTypes";
+import type { RemotelySavePluginSettings, SaveConfigFunc } from "./baseTypes";
 import type { FakeFs } from "./fsAll";
 import { FakeFsDropbox } from "./fsDropbox";
 import { FakeFsOnedrive } from "./fsOnedrive";
@@ -19,7 +19,7 @@ import { FakeFsWebdis } from "./fsWebdis";
 export function getClient(
   settings: RemotelySavePluginSettings,
   vaultName: string,
-  saveUpdatedConfigFunc: () => Promise<any>
+  saveUpdatedConfigFunc: SaveConfigFunc
 ): FakeFs {
   switch (settings.serviceType) {
     case "s3":

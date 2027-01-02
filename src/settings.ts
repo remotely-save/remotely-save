@@ -48,7 +48,7 @@ import {
   getAuthUrlAndVerifier as getAuthUrlAndVerifierOnedrive,
 } from "./fsOnedrive";
 import { simpleTransRemotePrefix } from "./fsS3";
-import type { TransItemType } from "./i18n";
+import type { TransFunc } from "./i18n";
 import {
   exportQrCodeUri,
   importQrCodeUri,
@@ -61,9 +61,7 @@ import {
   upsertLastFailedSyncTimeByVault,
   upsertLastSuccessSyncTimeByVault,
 } from "./localdb";
-import type {
-   default as RemotelySavePlugin,
-} from "./main";
+import type { default as RemotelySavePlugin } from "./main";
 import { resolveSyncOnSaveDelayMs } from "./main"; // unavoidable
 import {
   changeMobileStatusBar,
@@ -93,7 +91,7 @@ class PasswordModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -172,7 +170,7 @@ class EncryptionMethodModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -221,7 +219,7 @@ export class ChangeRemoteBaseDirModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -313,7 +311,7 @@ class ChangeS3RemotePrefixModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -402,7 +400,7 @@ class DropboxAuthModal extends Modal {
     markRemotelySaveModal(this, { authInput: true });
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -469,7 +467,7 @@ class DropboxAuthModal extends Modal {
 
     if (needManualPatse) {
       let authCode = "";
-      let authTextComp: { setValue: (v: string) => any } | undefined;
+      let authTextComp: TextComponent | undefined;
       new Setting(contentEl)
         .setName(t("modal_dropboxauth_maualinput"))
         .setDesc(t("modal_dropboxauth_maualinput_desc"))
@@ -501,7 +499,7 @@ class DropboxAuthModal extends Modal {
                 this.plugin.settings.dropbox.clientID,
                 verifier,
                 authCode,
-                async (e: any) => {
+                async (e: unknown) => {
                   new Notice(t("protocol_dropbox_connect_fail"));
                   new Notice(`${e}`);
                   throw e;
@@ -584,7 +582,7 @@ export class OnedriveAuthModal extends Modal {
     );
     this.plugin.oauth2Info.verifier = verifier;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -649,7 +647,7 @@ export class OnedriveRevokeAuthModal extends Modal {
   async onOpen() {
     markRemotelySaveModal(this);
     const { contentEl } = this;
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -718,7 +716,7 @@ class SyncConfigDirModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -768,7 +766,7 @@ class ExportSettingsQrCodeModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -861,7 +859,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
 
     containerEl.empty();
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -1175,8 +1173,8 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
             () => this.plugin.saveSettings()
           );
           const errors = { msg: "" };
-          const res = await client.checkConnect((err: any) => {
-            errors.msg = err;
+          const res = await client.checkConnect((err: unknown) => {
+            errors.msg = `${err}`;
           });
           if (res) {
             new Notice(t("settings_s3_connect_succ"));
@@ -1355,7 +1353,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
           );
 
           const errors = { msg: "" };
-          const res = await client.checkConnect((err: any) => {
+          const res = await client.checkConnect((err: unknown) => {
             errors.msg = `${err}`;
           });
           if (res) {
@@ -1494,7 +1492,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
           .addOption("error", t("settings_onedrive_emptyfile_error"))
           .setValue(this.plugin.settings.onedrive.emptyFile)
           .onChange(async (val) => {
-            this.plugin.settings.onedrive.emptyFile = val as any;
+            this.plugin.settings.onedrive.emptyFile = val as "skip" | "error";
             await this.plugin.saveSettings();
           });
       });
@@ -1512,7 +1510,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
             () => this.plugin.saveSettings()
           );
           const errors = { msg: "" };
-          const res = await client.checkConnect((err: any) => {
+          const res = await client.checkConnect((err: unknown) => {
             errors.msg = `${err}`;
           });
           if (res) {
@@ -1749,7 +1747,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
             () => this.plugin.saveSettings()
           );
           const errors = { msg: "" };
-          const res = await client.checkConnect((err: any) => {
+          const res = await client.checkConnect((err: unknown) => {
             errors.msg = `${err}`;
           });
           if (res) {
@@ -1878,7 +1876,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
             () => this.plugin.saveSettings()
           );
           const errors = { msg: "" };
-          const res = await client.checkConnect((err: any) => {
+          const res = await client.checkConnect((err: unknown) => {
             errors.msg = `${err}`;
           });
           if (res) {

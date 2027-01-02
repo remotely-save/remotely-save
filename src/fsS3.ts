@@ -23,14 +23,18 @@ import {
   FetchHttpHandler,
   type FetchHttpHandlerOptions,
 } from "@smithy/fetch-http-handler";
-import { type HttpRequest, HttpResponse } from "@smithy/protocol-http";
+import { HttpRequest, HttpResponse } from "@smithy/protocol-http";
 import { buildQueryString } from "@smithy/querystring-builder";
 // biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
 import AggregateError from "aggregate-error";
 import * as mime from "mime-types";
 import { Platform, type RequestUrlParam, requestUrl } from "obsidian";
 import PQueue from "p-queue";
-import { DEFAULT_CONTENT_TYPE, type S3Config } from "./baseTypes";
+import {
+  type CheckConnectCallbackFunc,
+  DEFAULT_CONTENT_TYPE,
+  type S3Config,
+} from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
 import { bufferToArrayBuffer, getFolderLevels } from "./misc";
 
@@ -138,10 +142,10 @@ class ObsHttpHandler extends FetchHttpHandler {
       contentType = transformedHeaders["content-type"];
     }
 
-    let transformedBody: any = body;
-    if (ArrayBuffer.isView(body)) {
-      transformedBody = bufferToArrayBuffer(body);
-    }
+    const transformedBody: string | ArrayBuffer | undefined =
+      ArrayBuffer.isView(body)
+        ? bufferToArrayBuffer(body)
+        : (body as string | ArrayBuffer | undefined);
 
     const param: RequestUrlParam = {
       body: transformedBody,
@@ -310,9 +314,11 @@ const getS3Client = (s3Config: S3Config) => {
   }
 
   s3Client.middlewareStack.add(
-    (next, context) => (args) => {
-      (args.request as any).headers["cache-control"] = "no-cache";
-      (args.request as any).headers["accept-encoding"] = "identity";
+    (next) => (args) => {
+      if (HttpRequest.isInstance(args.request)) {
+        args.request.headers["cache-control"] = "no-cache";
+        args.request.headers["accept-encoding"] = "identity";
+      }
       return next(args);
     },
     {
@@ -886,7 +892,9 @@ export class FakeFsS3 extends FakeFs {
     );
     const uploadId = createRsp.UploadId;
     if (!uploadId) {
-      throw new Error(`S3 CreateMultipartUpload returned no UploadId for ${key}`);
+      throw new Error(
+        `S3 CreateMultipartUpload returned no UploadId for ${key}`
+      );
     }
 
     const completedParts: CompletedPart[] = [];
@@ -977,7 +985,11 @@ export class FakeFsS3 extends FakeFs {
       );
       const ab = await getObjectBodyToArrayBuffer(data.Body);
       const arr = new Uint8Array(ab);
-      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+      if (
+        offset === 0 &&
+        arr.byteLength === totalSize &&
+        totalSize > expectedLen
+      ) {
         // Legacy S3-compatible endpoint ignored Range and returned 200 full body
         yield arr;
         return;
@@ -1043,7 +1055,9 @@ export class FakeFsS3 extends FakeFs {
     // (await this._walkFromRoot(remoteFileName)).map(...)
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     try {
       // const results = await this.s3Client.send(
       //   new HeadBucketCommand({ Bucket: this.s3Config.s3BucketName })
@@ -1066,12 +1080,12 @@ export class FakeFsS3 extends FakeFs {
       if (results.$metadata.httpStatusCode !== 200) {
         throw Error(`not 200 httpStatusCode`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.debug(err);
       if (callbackFunc !== undefined) {
         if (this.s3Config.s3Endpoint.contains(this.s3Config.s3BucketName)) {
           const err2 = new AggregateError([
-            err,
+            err as Error,
             new Error(
               "Maybe you've included the bucket name inside the endpoint setting. Please remove the bucket name and try again."
             ),

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "customConditions": [],
+    "typeRoots": ["./node_modules/@types"],
+    "types": ["node", "mocha"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "pro/src/**/*.ts",
+    "tests/**/*.ts",
+    "pro/tests/**/*.ts"
+  ],
+  "exclude": ["node_modules", "src/webPolyfills.d.ts"]
+}

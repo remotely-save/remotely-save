@@ -1,4 +1,8 @@
-import type { CipherMethodType, Entity } from "./baseTypes";
+import type {
+  CheckConnectCallbackFunc,
+  CipherMethodType,
+  Entity,
+} from "./baseTypes";
 import * as openssl from "./encryptOpenSSL";
 import * as rclone from "./encryptRClone";
 import { isSpecialFolderNameToSkip, isVaildText } from "./misc";
@@ -538,7 +542,9 @@ export class FakeFsEncrypt extends FakeFs {
     return await this.innerFs.rm(keyEnc);
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     return await this.innerFs.checkConnect(callbackFunc);
   }
 
@@ -716,7 +722,7 @@ export class FakeFsEncrypt extends FakeFs {
     return await this.innerFs.getUserDisplayName();
   }
 
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<unknown> {
     return await this.innerFs.revokeAuth();
   }
 

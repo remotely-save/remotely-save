@@ -2,9 +2,9 @@ import fs from "fs";
 import http from "http";
 import https from "https";
 import Module from "module";
+import { createRequire } from "module";
 import path from "path";
 import { Readable } from "stream";
-import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
 const nodeBufferMod = require("buffer");
@@ -178,8 +178,7 @@ export async function requestUrl(rawParam) {
 
   // Rule 2: Multi-valued Content-Type without multipart boundary is illegal (#1110)
   if (
-    effectiveContentType &&
-    effectiveContentType.includes(",") &&
+    effectiveContentType?.includes(",") &&
     !effectiveContentType.toLowerCase().includes("boundary=")
   ) {
     throw new Error(
@@ -354,7 +353,6 @@ export class FuzzySuggestModal extends Modal {}
 export class SuggestModal extends Modal {}
 
 export class Setting {
-  constructor() {}
   setName() {
     return this;
   }
@@ -608,7 +606,10 @@ Module._load = function patchedLoad(request, parent, isMain) {
 /**
  * Create a real disk-backed temporary Obsidian Vault + DataAdapter + FileManager for integration tests.
  */
-export function createDiskBackedObsidianVault(rootDir, vaultName = "TestVault") {
+export function createDiskBackedObsidianVault(
+  rootDir,
+  vaultName = "TestVault"
+) {
   fs.mkdirSync(rootDir, { recursive: true });
   const trashedPaths = [];
   const adapterStats = {

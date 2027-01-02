@@ -1,6 +1,6 @@
 import isEqual from "lodash/isEqual";
 import { nanoid } from "nanoid";
-import type { Entity } from "./baseTypes";
+import type { CheckConnectCallbackFunc, Entity } from "./baseTypes";
 
 /**
  * 5 MiB (5,242,880 bytes) satisfies all cloud & encryption chunk alignments simultaneously:
@@ -29,11 +29,7 @@ export async function* rechunkAsyncIterable(
   let bufferedBytes = 0;
 
   const drainExact = (len: number): Uint8Array => {
-    if (
-      queue.length > 0 &&
-      headOffset === 0 &&
-      queue[0].byteLength === len
-    ) {
+    if (queue.length > 0 && headOffset === 0 && queue[0].byteLength === len) {
       bufferedBytes -= len;
       return queue.shift()!;
     }
@@ -86,7 +82,9 @@ export abstract class FakeFs {
   abstract readFile(key: string): Promise<ArrayBuffer>;
   abstract rename(key1: string, key2: string): Promise<void>;
   abstract rm(key: string): Promise<void>;
-  abstract checkConnect(callbackFunc?: any): Promise<boolean>;
+  abstract checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean>;
 
   resolvePlainSize(stats: Entity): number | undefined {
     return stats.size;
@@ -117,7 +115,7 @@ export abstract class FakeFs {
   ): AsyncIterable<Uint8Array> {
     throw new Error(`readFileChunks is not implemented for ${this.kind}`);
   }
-  async checkConnectCommonOps(callbackFunc?: any) {
+  async checkConnectCommonOps(callbackFunc?: CheckConnectCallbackFunc) {
     try {
       console.info(`check connect: create folder`);
       const folderName = `rs-test-folder-${nanoid()}/`;
@@ -161,6 +159,6 @@ export abstract class FakeFs {
     }
   }
   abstract getUserDisplayName(): Promise<string>;
-  abstract revokeAuth(): Promise<any>;
+  abstract revokeAuth(): Promise<unknown>;
   abstract allowEmptyFile(): boolean;
 }

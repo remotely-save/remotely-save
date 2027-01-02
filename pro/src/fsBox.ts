@@ -3,7 +3,13 @@ import {
   OAuthConfig,
 } from "box-typescript-sdk-gen/lib/box/oauth.generated";
 import * as mime from "mime-types";
-import { DEFAULT_CONTENT_TYPE, type Entity } from "../../src/baseTypes";
+import {
+  type CheckConnectCallbackFunc,
+  DEFAULT_CONTENT_TYPE,
+  type Entity,
+  type ErrorCallbackFunc,
+  type SaveConfigFunc,
+} from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
 import {
   BOX_CLIENT_ID,
@@ -51,10 +57,29 @@ export const generateAuthUrl = () => {
   return authorize_url;
 };
 
+export interface BoxAuthTokenResponse {
+  access_token?: string;
+  expires_in: number;
+  refresh_token?: string;
+}
+
+interface BoxRawItemResponse {
+  id: string;
+  name?: string;
+  type: string;
+  content_modified_at?: string;
+  modified_at?: string;
+  size?: number;
+  sha1?: string;
+}
+
 /**
  * https://developer.box.com/guides/authentication/oauth2/without-sdk/
  */
-export const sendAuthReq = async (authCode: string, errorCallBack: any) => {
+export const sendAuthReq = async (
+  authCode: string,
+  errorCallBack?: ErrorCallbackFunc
+) => {
   try {
     const k = {
       code: authCode,
@@ -68,7 +93,7 @@ export const sendAuthReq = async (authCode: string, errorCallBack: any) => {
       method: "POST",
       body: new URLSearchParams(k),
     });
-    const resp2 = await resp1.json();
+    const resp2 = (await resp1.json()) as BoxAuthTokenResponse;
     return resp2;
   } catch (e) {
     console.error(e);
@@ -107,8 +132,8 @@ export const sendRefreshTokenReq = async (refreshToken: string) => {
 
 export const setConfigBySuccessfullAuthInplace = async (
   config: BoxConfig,
-  authRes: any,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  authRes: BoxAuthTokenResponse,
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   if (authRes.access_token === undefined || authRes.access_token === "") {
     throw Error(
@@ -234,7 +259,7 @@ const fromBoxItemToEntity = (
 };
 
 const fromRawResponseToEntity = (
-  boxItem: any,
+  boxItem: BoxRawItemResponse,
   parentID: string,
   parentFolderPath: string | undefined /* for bfs */
 ): BoxEntity => {
@@ -294,7 +319,7 @@ export class FakeFsBox extends FakeFs {
   boxConfig: BoxConfig;
   remoteBaseDir: string;
   vaultFolderExists: boolean;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
 
   keyToBoxEntity: Record<string, BoxEntity>;
 
@@ -303,7 +328,7 @@ export class FakeFsBox extends FakeFs {
   constructor(
     boxConfig: BoxConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "box";
@@ -888,7 +913,9 @@ export class FakeFsBox extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     // if we can init, we can connect
     try {
       await this._init();
@@ -906,7 +933,7 @@ export class FakeFsBox extends FakeFs {
   /**
    * https://developer.box.com/guides/authentication/tokens/revoke/
    */
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     await fetch(`https://api.box.com/oauth2/revoke`, {
       method: "POST",
       headers: {

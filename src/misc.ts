@@ -1,4 +1,5 @@
 import * as path from "path";
+import type moment from "moment";
 import type { Vault } from "obsidian";
 
 import emojiRegex from "emoji-regex";
@@ -7,7 +8,7 @@ import XRegExp from "xregexp";
 
 declare global {
   interface Window {
-    moment: (...data: any) => any;
+    moment: typeof moment;
   }
 }
 
@@ -89,8 +90,13 @@ export const mkdirpInVault = async (thePath: string, vault: Vault) => {
  */
 export const bufferToArrayBuffer = (
   b: Buffer | Uint8Array | ArrayBufferView
-) => {
-  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+): ArrayBuffer => {
+  if (b.buffer instanceof ArrayBuffer) {
+    return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  }
+  const dst = new ArrayBuffer(b.byteLength);
+  new Uint8Array(dst).set(new Uint8Array(b.buffer, b.byteOffset, b.byteLength));
+  return dst;
 };
 
 /**
@@ -311,7 +317,7 @@ export const getSplitRanges = (bytesTotal: number, bytesEachPart: number) => {
  * @param obj anything
  * @returns string of the name of the object
  */
-export const getTypeName = (obj: any) => {
+export const getTypeName = (obj: unknown) => {
   return Object.prototype.toString.call(obj).slice(8, -1);
 };
 
@@ -359,8 +365,8 @@ export const unixTimeToStr = (x: number | undefined | null, hasMs = false) => {
  * @returns
  */
 const getCircularReplacer = () => {
-  const seen = new WeakSet();
-  return (key: any, value: any) => {
+  const seen = new WeakSet<object>();
+  return (_key: string, value: unknown) => {
     if (typeof value === "object" && value !== null) {
       if (seen.has(value)) {
         return;
@@ -371,12 +377,25 @@ const getCircularReplacer = () => {
   };
 };
 
+const isErrorLike = (x: unknown): x is { message: string; stack: string } => {
+  if (typeof x !== "object" || x === null) {
+    return false;
+  }
+  const candidate = x as { message?: unknown; stack?: unknown };
+  return (
+    Boolean(candidate.stack) &&
+    Boolean(candidate.message) &&
+    typeof candidate.stack === "string" &&
+    typeof candidate.message === "string"
+  );
+};
+
 /**
- * Convert "any" value to string.
+ * Convert arbitrary value to string.
  * @param x
  * @returns
  */
-export const toText = (x: any) => {
+export const toText = (x: unknown) => {
   if (x === undefined || x === null) {
     return `${x}`;
   }
@@ -393,13 +412,7 @@ export const toText = (x: any) => {
     return `${x}`;
   }
 
-  if (
-    x instanceof Error ||
-    (x?.stack &&
-      x?.message &&
-      typeof x.stack === "string" &&
-      typeof x.message === "string")
-  ) {
+  if (x instanceof Error || isErrorLike(x)) {
     return `ERROR! MESSAGE: ${x.message}, STACK: ${x.stack}`;
   }
 
@@ -414,29 +427,51 @@ export const toText = (x: any) => {
   }
 };
 
+export interface FixedStat {
+  type: "file" | "folder";
+  ctime: number | undefined;
+  mtime: number | undefined;
+  size: number;
+}
+
 /**
  * On Android the stat has bugs for folders. So we need a fixed version.
  * @param vault
  * @param path
  */
-export const statFix = async (vault: Vault, path: string) => {
+export const statFix = async (
+  vault: Vault,
+  path: string
+): Promise<FixedStat> => {
   const s = await vault.adapter.stat(path);
   if (s === undefined || s === null) {
     throw Error(`${path} doesn't exist cannot run stat`);
   }
-  if (s.ctime === undefined || s.ctime === null || Number.isNaN(s.ctime)) {
-    s.ctime = undefined as any; // force assignment
-  }
-  if (s.mtime === undefined || s.mtime === null || Number.isNaN(s.mtime)) {
-    s.mtime = undefined as any; // force assignment
+  const res = s as Omit<typeof s, "ctime" | "mtime"> & {
+    ctime: number | undefined;
+    mtime: number | undefined;
+  };
+  if (
+    res.ctime === undefined ||
+    res.ctime === null ||
+    Number.isNaN(res.ctime)
+  ) {
+    res.ctime = undefined;
   }
   if (
-    (s.size === undefined || s.size === null || Number.isNaN(s.size)) &&
-    s.type === "folder"
+    res.mtime === undefined ||
+    res.mtime === null ||
+    Number.isNaN(res.mtime)
   ) {
-    s.size = 0;
+    res.mtime = undefined;
   }
-  return s;
+  if (
+    (res.size === undefined || res.size === null || Number.isNaN(res.size)) &&
+    res.type === "folder"
+  ) {
+    res.size = 0;
+  }
+  return res;
 };
 
 export const isSpecialFolderNameToSkip = (
@@ -556,6 +591,8 @@ export const markRemotelySaveModal = (
   }
 };
 
+const observerViewportHandlers = new WeakMap<MutationObserver, () => void>();
+
 /**
  * https://forum.obsidian.md/t/css-to-show-status-bar-on-mobile-devices/77185
  * @param op
@@ -575,9 +612,10 @@ export const changeMobileStatusBar = (
   if (op === "disable") {
     if (oldAppContainerObserver !== undefined) {
       console.debug(`disconnect oldAppContainerObserver`);
-      const vpHandler = (oldAppContainerObserver as any)._rsViewportHandler;
+      const vpHandler = observerViewportHandlers.get(oldAppContainerObserver);
       if (vpHandler) {
         window.visualViewport?.removeEventListener("resize", vpHandler);
+        observerViewportHandlers.delete(oldAppContainerObserver);
       }
       oldAppContainerObserver.disconnect();
       // biome-ignore lint/style/noParameterAssign: we want gc
@@ -642,7 +680,7 @@ export const changeMobileStatusBar = (
     subtree: false,
   });
   window.visualViewport?.addEventListener("resize", syncMobileBarPosition);
-  (observer as any)._rsViewportHandler = syncMobileBarPosition;
+  observerViewportHandlers.set(observer, syncMobileBarPosition);
 
   try {
     syncMobileBarPosition();
@@ -705,9 +743,9 @@ export const fixEntityListCasesInplace = (entities: { keyRaw: string }[]) => {
  * @param object
  * @returns bytes
  */
-export const roughSizeOfObject = (object: any) => {
-  const seenObjects = new Set<any>();
-  const stack = [object];
+export const roughSizeOfObject = (object: unknown) => {
+  const seenObjects = new Set<object>();
+  const stack: unknown[] = [object];
   let bytes = 0;
 
   while (stack.length) {
@@ -724,11 +762,12 @@ export const roughSizeOfObject = (object: any) => {
         bytes += 8;
         break;
       case "object":
-        if (!seenObjects.has(value)) {
+        if (value !== null && !seenObjects.has(value)) {
           seenObjects.add(value);
-          for (const prop in value) {
-            if (value.hasOwnProperty(prop)) {
-              stack.push(value[prop]);
+          const recordVal = value as Record<string, unknown>;
+          for (const prop in recordVal) {
+            if (Object.prototype.hasOwnProperty.call(recordVal, prop)) {
+              stack.push(recordVal[prop]);
             }
           }
         }
@@ -900,8 +939,12 @@ export async function withRetryOn429<T>(
   while (true) {
     try {
       return await fn();
-    } catch (error: any) {
-      if (error?.status === 429 && remaining > 0) {
+    } catch (error: unknown) {
+      const status =
+        typeof error === "object" && error !== null && "status" in error
+          ? (error as { status?: unknown }).status
+          : undefined;
+      if (status === 429 && remaining > 0) {
         console.warn(`Rate limit exceeded, retrying in ${attemptDelay}ms...`);
         await sleep(attemptDelay);
         remaining -= 1;

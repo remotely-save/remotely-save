@@ -1,7 +1,12 @@
 import { nanoid } from "nanoid";
 import createClient, { type Middleware } from "openapi-fetch";
 import { base64 } from "rfc4648";
-import type { Entity } from "../../src/baseTypes";
+import type {
+  CheckConnectCallbackFunc,
+  Entity,
+  ErrorCallbackFunc,
+  SaveConfigFunc,
+} from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
 import { getParentFolder } from "../../src/misc";
 import {
@@ -69,7 +74,7 @@ interface AuthResFail {
 export const sendAuthReq = async (
   apiAddr: string,
   authCode: string,
-  errorCallBack: any,
+  errorCallBack: ErrorCallbackFunc | undefined,
   hasCallback: boolean
 ) => {
   let callback = `urn:ietf:wg:oauth:2.0:oob`;
@@ -136,7 +141,7 @@ export const sendRefreshTokenReq = async (
 export const setConfigBySuccessfullAuthInplace = async (
   config: KoofrConfig,
   authRes: AuthResSucc,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   if (authRes.access_token === undefined || authRes.access_token === "") {
     throw Error(
@@ -161,7 +166,7 @@ export const setConfigBySuccessfullAuthInplace = async (
   console.info("finish updating local info of Koofr token");
 };
 
-const getNormPathFromBasedir = (x: string, type: "dir" | "file") => {
+const getNormPathFromBasedir = (x: string, type: string | undefined) => {
   if (x === "/" || x === "") {
     throw Error(`do not know how to deal with path: ${x}`);
   }
@@ -203,7 +208,7 @@ const fromItemToEntity = (x: FilesListRecursiveItem): Entity => {
     throw Error(`cannot understand ${JSON.stringify(x)}`);
   }
 
-  const key = getNormPathFromBasedir(x.path ?? "/", x.file?.type as any);
+  const key = getNormPathFromBasedir(x.path ?? "/", x.file?.type);
 
   if (x.file?.type === "dir" || x.file?.type === "file") {
     return {
@@ -221,7 +226,7 @@ const fromItemToEntity = (x: FilesListRecursiveItem): Entity => {
 };
 
 const fromFileToEntity = (x: FilesFile, parentPath: string): Entity => {
-  const key = getNormPathFromBasedir(`${parentPath}/${x.name}`, x.type as any);
+  const key = getNormPathFromBasedir(`${parentPath}/${x.name}`, x.type);
   if (x.type === "dir" || x.type === "file") {
     return {
       key: key,
@@ -260,7 +265,7 @@ const fromFileToEntity = (x: FilesFile, parentPath: string): Entity => {
 
 const getAuthMiddleware = (
   koofrConfig: KoofrConfig,
-  saveUpdatedConfigFunc: any
+  saveUpdatedConfigFunc: SaveConfigFunc
 ) => {
   const authMiddleware: Middleware = {
     async onRequest({ request }) {
@@ -303,14 +308,14 @@ export class FakeFsKoofr extends FakeFs {
   koofrConfig: KoofrConfig;
   remoteBaseDir: string;
   vaultFolderExists: boolean;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
   client: ReturnType<typeof createClient<paths>>;
   placeID: string;
 
   constructor(
     koofrConfig: KoofrConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "koofr";
@@ -495,7 +500,7 @@ export class FakeFsKoofr extends FakeFs {
           path: { mountId: this.placeID },
         },
 
-        body: content as any,
+        body: content as unknown as string,
         bodySerializer(body) {
           return body;
         },
@@ -551,7 +556,9 @@ export class FakeFsKoofr extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     // if we can init, we can connect
     try {
       await this._init();
@@ -567,7 +574,7 @@ export class FakeFsKoofr extends FakeFs {
     throw new Error("Method not implemented.");
   }
 
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     throw new Error("Method not implemented.");
   }
 

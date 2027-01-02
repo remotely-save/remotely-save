@@ -1,4 +1,5 @@
 import { strict as assert } from "assert";
+import crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -15,8 +16,8 @@ import { base64ToBase64url, bufferToArrayBuffer } from "../src/misc";
 describe("Encryption OpenSSL tests", () => {
   beforeEach(() => {
     global.window = {
-      crypto: require("crypto").webcrypto,
-    } as any;
+      crypto: crypto.webcrypto as unknown as Crypto,
+    } as unknown as Window & typeof globalThis;
   });
 
   it("should encrypt string", async () => {
@@ -37,7 +38,12 @@ describe("Encryption OpenSSL tests", () => {
     const k = "secret text";
     const password = "hey";
     const password2 = "hey2";
-    const enc = await encryptStringToBase32(k, password);
+    const enc = await encryptStringToBase32(
+      k,
+      password,
+      undefined,
+      "8302F586FAB491EC"
+    );
     await assert.rejects(decryptBase32ToString(enc, password2));
   });
 

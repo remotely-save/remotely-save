@@ -10,12 +10,15 @@ import cloneDeep from "lodash/cloneDeep";
 import { type RequestUrlParam, requestUrl } from "obsidian";
 import {
   COMMAND_CALLBACK_ONEDRIVE,
+  type CheckConnectCallbackFunc,
   DEFAULT_CONTENT_TYPE,
   type Entity,
+  type ErrorCallbackFunc,
   OAUTH2_FORCE_EXPIRE_MILLISECONDS,
   ONEDRIVE_AUTHORITY,
   ONEDRIVE_CLIENT_ID,
   type OnedriveConfig,
+  type SaveConfigFunc,
 } from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
 import {
@@ -86,6 +89,7 @@ export async function getAuthUrlAndVerifier(
  * https://docs.microsoft.com/en-us/onedrive/developer/rest-api/getting-started/graph-oauth?view=odsp-graph-online#code-flow
  */
 export interface AccessCodeResponseSuccessfulType {
+  error?: undefined;
   token_type: "Bearer" | "bearer";
   expires_in: number;
   ext_expires_in?: number;
@@ -147,7 +151,7 @@ export const sendAuthReq = async (
   authority: string,
   authCode: string,
   verifier: string,
-  errorCallBack: any
+  errorCallBack?: ErrorCallbackFunc
 ) => {
   // // original code snippets for references
   // const authResponse = await pca.acquireTokenByCode({
@@ -192,7 +196,7 @@ export const sendAuthReq = async (
     }
   } catch (e) {
     console.error(e);
-    await errorCallBack(e);
+    await errorCallBack?.(e);
   }
 };
 
@@ -234,7 +238,7 @@ export const sendRefreshTokenReq = async (
 export const setConfigBySuccessfullAuthInplace = async (
   config: OnedriveConfig,
   authRes: AccessCodeResponseSuccessfulType,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   console.info("start updating local info of OneDrive token");
   config.accessToken = authRes.access_token;
@@ -526,10 +530,10 @@ ${constructFromDriveItemToEntityError(x)}`
 // to adapt to the required interface
 class MyAuthProvider implements AuthenticationProvider {
   onedriveConfig: OnedriveConfig;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
   constructor(
     onedriveConfig: OnedriveConfig,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     this.onedriveConfig = onedriveConfig;
     this.saveUpdatedConfigFunc = saveUpdatedConfigFunc;
@@ -553,13 +557,12 @@ class MyAuthProvider implements AuthenticationProvider {
         this.onedriveConfig.authority,
         this.onedriveConfig.refreshToken
       );
-      if ((r as any).error !== undefined) {
-        const r2 = r as AccessCodeResponseFailedType;
+      if (r.error !== undefined) {
         throw Error(
-          `Error while refreshing accessToken: ${r2.error}, ${r2.error_codes}: ${r2.error_description}`
+          `Error while refreshing accessToken: ${r.error}, ${r.error_codes}: ${r.error_description}`
         );
       }
-      const r2 = r as AccessCodeResponseSuccessfulType;
+      const r2 = r;
       this.onedriveConfig.accessToken = r2.access_token;
       this.onedriveConfig.refreshToken = r2.refresh_token!;
       this.onedriveConfig.accessTokenExpiresInSeconds = r2.expires_in;
@@ -591,13 +594,13 @@ export class FakeFsOnedrive extends FakeFs {
   remoteBaseDir: string;
   vaultFolderExists: boolean;
   authGetter: MyAuthProvider;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
   foldersCreatedBefore: Set<string>;
 
   constructor(
     onedriveConfig: OnedriveConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "onedrive";
@@ -677,7 +680,7 @@ export class FakeFsOnedrive extends FakeFs {
     });
   }
 
-  async _postJson(pathFragOrig: string, payload: any) {
+  async _postJson(pathFragOrig: string, payload: Record<string, unknown>) {
     const theUrl = this._buildUrl(pathFragOrig);
     console.debug(`postJson, theUrl=${theUrl}`);
     return await requestJsonByObsidian({
@@ -691,7 +694,7 @@ export class FakeFsOnedrive extends FakeFs {
     });
   }
 
-  async _patchJson(pathFragOrig: string, payload: any) {
+  async _patchJson(pathFragOrig: string, payload: Record<string, unknown>) {
     const theUrl = this._buildUrl(pathFragOrig);
     console.debug(`patchJson, theUrl=${theUrl}`);
     return await requestJsonByObsidian({
@@ -800,7 +803,7 @@ export class FakeFsOnedrive extends FakeFs {
     } else {
       const res = await fetch(theUrl, {
         method: "PUT",
-        body: payload.subarray(rangeStart, rangeEnd),
+        body: bufferToArrayBuffer(payload.subarray(rangeStart, rangeEnd)),
         headers: {
           "Content-Length": `${rangeEnd - rangeStart}`,
           "Content-Range": `bytes ${rangeStart}-${rangeEnd - 1}/${size}`,
@@ -911,7 +914,7 @@ export class FakeFsOnedrive extends FakeFs {
     } else {
       // https://stackoverflow.com/questions/56479865/creating-nested-folders-in-one-go-onedrive-api
       // use PATCH to create folder recursively!!!
-      const playload: any = {
+      const playload: Record<string, unknown> = {
         folder: {},
         "@microsoft.graph.conflictBehavior": "replace",
       };
@@ -1015,7 +1018,7 @@ export class FakeFsOnedrive extends FakeFs {
 
       // 1. create uploadSession
       // uploadFile already starts with /drive/special/approot:/${remoteBaseDir}
-      let playload: any = {
+      let playload: { item: Record<string, unknown> } = {
         item: {
           "@microsoft.graph.conflictBehavior": "replace",
         },
@@ -1166,7 +1169,7 @@ export class FakeFsOnedrive extends FakeFs {
 
     const ctimeStr = new Date(ctime).toISOString();
     const mtimeStr = new Date(mtime).toISOString();
-    const payload: any = {
+    const payload: { item: Record<string, unknown> } = {
       item: {
         "@microsoft.graph.conflictBehavior": "replace",
         ...(mtime !== 0 && ctime !== 0
@@ -1253,7 +1256,11 @@ export class FakeFsOnedrive extends FakeFs {
         ab = await fetchRsp.arrayBuffer();
       }
       const arr = new Uint8Array(ab);
-      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+      if (
+        offset === 0 &&
+        arr.byteLength === totalSize &&
+        totalSize > expectedLen
+      ) {
         yield arr;
         return;
       }
@@ -1287,7 +1294,9 @@ export class FakeFsOnedrive extends FakeFs {
     await this._deleteJson(remoteFileName);
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     try {
       const k = await this.getUserDisplayName();
       if (k === "<unknown display name>") {

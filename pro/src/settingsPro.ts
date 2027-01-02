@@ -1,7 +1,7 @@
 import cloneDeep from "lodash/cloneDeep";
-import { type App, Modal, Notice, Setting } from "obsidian";
-import { features } from "process";
-import type { TransItemType } from "../../src/i18n";
+import { type App, Modal, Notice, Setting, type TextComponent } from "obsidian";
+import type { SaveConfigFunc } from "../../src/baseTypes";
+import type { TransFunc } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
 import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import {
@@ -24,7 +24,7 @@ export class ProAuthModal extends Modal {
   readonly revokeAuthDiv: HTMLDivElement;
   readonly revokeAuthSetting: Setting;
   readonly proFeaturesListSetting: Setting;
-  readonly t: (x: TransItemType, vars?: any) => string;
+  readonly t: TransFunc;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
@@ -32,7 +32,7 @@ export class ProAuthModal extends Modal {
     revokeAuthDiv: HTMLDivElement,
     revokeAuthSetting: Setting,
     proFeaturesListSetting: Setting,
-    t: (x: TransItemType, vars?: any) => string
+    t: TransFunc
   ) {
     super(app);
     this.plugin = plugin;
@@ -74,7 +74,7 @@ export class ProAuthModal extends Modal {
 
     // manual paste
     let authCode = "";
-    let authTextComp: { setValue: (v: string) => any } | undefined;
+    let authTextComp: TextComponent | undefined;
     new Setting(contentEl)
       .setName(t("modal_proauth_maualinput"))
       .setDesc(t("modal_proauth_maualinput_desc"))
@@ -105,7 +105,7 @@ export class ProAuthModal extends Modal {
             const authRes = await sendAuthReq(
               codeVerifier ?? "verifier",
               authCode,
-              async (e: any) => {
+              async (e: unknown) => {
                 new Notice(t("protocol_pro_connect_fail"));
                 new Notice(`${e}`);
                 throw e;
@@ -185,13 +185,13 @@ export class ProRevokeAuthModal extends Modal {
   readonly plugin: RemotelySavePlugin;
   readonly authDiv: HTMLDivElement;
   readonly revokeAuthDiv: HTMLDivElement;
-  readonly t: (x: TransItemType, vars?: any) => string;
+  readonly t: TransFunc;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
     authDiv: HTMLDivElement,
     revokeAuthDiv: HTMLDivElement,
-    t: (x: TransItemType, vars?: any) => string
+    t: TransFunc
   ) {
     super(app);
     this.plugin = plugin;
@@ -258,10 +258,10 @@ const featureListToText = (features: FeatureInfo[]) => {
 
 export const generateProSettingsPart = (
   proDiv: HTMLDivElement,
-  t: (x: TransItemType, vars?: any) => string,
+  t: TransFunc,
   app: App,
   plugin: RemotelySavePlugin,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined,
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined,
   onedriveFullAllowedToUsedDiv: HTMLDivElement,
   onedriveFullNotShowUpHintSetting: Setting,
   googleDriveAllowedToUsedDiv: HTMLDivElement,

@@ -14,8 +14,11 @@ function sha256File(filePath) {
   const fd = fs.openSync(filePath, "r");
   const buf = Buffer.allocUnsafe(1024 * 1024);
   try {
-    let bytesRead = 0;
-    while ((bytesRead = fs.readSync(fd, buf, 0, buf.byteLength, null)) > 0) {
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.byteLength, null);
+      if (bytesRead <= 0) {
+        break;
+      }
       hash.update(buf.subarray(0, bytesRead));
     }
   } finally {
@@ -59,9 +62,7 @@ function xmlEscape(str) {
 function readReqBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on("data", (c) =>
-      chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
-    );
+    req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -419,7 +420,12 @@ async function main() {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-real-e2e-"));
   const xdgConfigDir = path.join(tmpBase, "xdg-config");
   const vaultDir = path.join(tmpBase, "RealVault");
-  const pluginDir = path.join(vaultDir, ".obsidian", "plugins", "remotely-save");
+  const pluginDir = path.join(
+    vaultDir,
+    ".obsidian",
+    "plugins",
+    "remotely-save"
+  );
   fs.mkdirSync(pluginDir, { recursive: true });
   fs.mkdirSync(path.join(xdgConfigDir, "obsidian"), { recursive: true });
 
@@ -513,17 +519,15 @@ async function main() {
     }
   );
 
-  obsProc.stdout.on("data", (d) =>
-    process.stdout.write(`[obsidian:out] ${d}`)
-  );
-  obsProc.stderr.on("data", (d) =>
-    process.stderr.write(`[obsidian:err] ${d}`)
-  );
+  obsProc.stdout.on("data", (d) => process.stdout.write(`[obsidian:out] ${d}`));
+  obsProc.stderr.on("data", (d) => process.stderr.write(`[obsidian:err] ${d}`));
 
   let cdp;
   try {
     const target = await waitForVaultCdpTarget(debugPort, 45000);
-    console.log(`Connected to Obsidian target: ${target.title} (${target.url})`);
+    console.log(
+      `Connected to Obsidian target: ${target.title} (${target.url})`
+    );
     cdp = new CdpClient(target.webSocketDebuggerUrl);
     await cdp.connect();
 
@@ -594,7 +598,10 @@ async function main() {
         };
       })()
     `);
-    console.log("Real Obsidian Runtime Info:", JSON.stringify(runtimeInfo, null, 2));
+    console.log(
+      "Real Obsidian Runtime Info:",
+      JSON.stringify(runtimeInfo, null, 2)
+    );
     assert.equal(runtimeInfo.hasAppendBinary, true);
     assert.equal(runtimeInfo.hasGetResourcePath, true);
     assert.ok(
@@ -617,7 +624,10 @@ async function main() {
       })()
     `);
     const round1Ms = Date.now() - t0;
-    console.log("Round 1 (Plaintext 52 MiB Up + 52 MiB Down) Stats:", round1Stats);
+    console.log(
+      "Round 1 (Plaintext 52 MiB Up + 52 MiB Down) Stats:",
+      round1Stats
+    );
 
     assert.equal(
       round1Stats.largeReadBinaryCalls,
@@ -635,7 +645,9 @@ async function main() {
       "Real Obsidian 52 MiB download (11 chunks) must call adapter.appendBinary 10 times"
     );
     assert.equal(
-      sha256Buffer(s3.getBucket("plain-bucket").get("local-upload-52mb.bin").body),
+      sha256Buffer(
+        s3.getBucket("plain-bucket").get("local-upload-52mb.bin").body
+      ),
       local52Hash,
       "Uploaded 52 MiB S3 object SHA-256 must match local vault file"
     );

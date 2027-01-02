@@ -1,4 +1,3 @@
-// @ts-ignore
 import {
   Platform,
   clearRecordedObsidianRequests,
@@ -26,7 +25,6 @@ import type {
   S3Config,
   WebdavConfig,
 } from "../../src/baseTypes";
-import { DEFAULT_SETTINGS } from "../../src/main";
 import { FakeFsEncrypt } from "../../src/fsEncrypt";
 import { FakeFsLocal } from "../../src/fsLocal";
 import {
@@ -36,11 +34,14 @@ import {
 } from "../../src/fsOnedrive";
 import { DEFAULT_S3_CONFIG, FakeFsS3 } from "../../src/fsS3";
 import { DEFAULT_WEBDAV_CONFIG, FakeFsWebdav } from "../../src/fsWebdav";
+import { DEFAULT_SETTINGS } from "../../src/main";
 import { syncer } from "../src/sync";
 
-function listenRandomPort(
-  handler: http.RequestListener
-): Promise<{ server: http.Server; origin: string; close: () => Promise<void> }> {
+function listenRandomPort(handler: http.RequestListener): Promise<{
+  server: http.Server;
+  origin: string;
+  close: () => Promise<void>;
+}> {
   return new Promise((resolve, reject) => {
     const server = http.createServer(handler);
     server.on("error", reject);
@@ -97,11 +98,14 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
   this.timeout(60000);
 
   beforeEach(() => {
-    if (typeof (globalThis as any).window !== "object" || !(globalThis as any).window) {
-      (globalThis as any).window = globalThis;
+    const g = globalThis as typeof globalThis & {
+      window?: Window & typeof globalThis;
+    };
+    if (typeof g.window !== "object" || !g.window) {
+      g.window = globalThis as unknown as Window & typeof globalThis;
     }
-    (globalThis as any).window.moment = obsidianMockModule.moment;
-    Object.defineProperty((globalThis as any).window, "crypto", {
+    g.window.moment = obsidianMockModule.moment;
+    Object.defineProperty(g.window, "crypto", {
       value: crypto.webcrypto,
       configurable: true,
       writable: true,
@@ -122,20 +126,34 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       cwd: repoRoot,
       stdio: "pipe",
     });
-    assert.ok(fs.existsSync(mainJsPath), "esbuild production must emit main.js");
+    assert.ok(
+      fs.existsSync(mainJsPath),
+      "esbuild production must emit main.js"
+    );
     const bundledCode = fs.readFileSync(mainJsPath, "utf8");
     fs.rmSync(mainJsPath, { force: true });
     assert.ok(bundledCode.length > 1_000_000, "Bundle should be non-trivial");
 
     // 1. Parse AST strictly as ES2020 — guarantees compatibility with mobile WebViews
-    let ast: any;
+    interface AcornNodeLike {
+      type?: string;
+      callee?: AcornNodeLike;
+      name?: string;
+      arguments?: AcornNodeLike[];
+      value?: unknown;
+      [key: string]: unknown;
+    }
+    let ast: AcornNodeLike | undefined;
     assert.doesNotThrow(() => {
-      ast = acorn.parse(bundledCode, { ecmaVersion: 2020, sourceType: "script" });
+      ast = acorn.parse(bundledCode, {
+        ecmaVersion: 2020,
+        sourceType: "script",
+      }) as unknown as AcornNodeLike;
     }, "Bundled main.js must strictly conform to ES2020 syntax");
 
     // 2. Walk AST to collect all real top-level/bare require("...") CallExpressions
     const externalRequires = new Set<string>();
-    const stack: any[] = [ast];
+    const stack: Array<AcornNodeLike | undefined> = [ast];
     while (stack.length > 0) {
       const node = stack.pop();
       if (!node || typeof node !== "object") continue;
@@ -152,9 +170,15 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       for (const key of Object.keys(node)) {
         const child = node[key];
         if (Array.isArray(child)) {
-          for (let i = 0; i < child.length; i++) stack.push(child[i]);
-        } else if (child && typeof child === "object" && child.type) {
-          stack.push(child);
+          for (let i = 0; i < child.length; i++) {
+            stack.push(child[i] as AcornNodeLike);
+          }
+        } else if (
+          child &&
+          typeof child === "object" &&
+          (child as AcornNodeLike).type
+        ) {
+          stack.push(child as AcornNodeLike);
         }
       }
     }
@@ -169,9 +193,13 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       url: "app://obsidian.md/index.html",
       runScripts: "outside-only",
     });
-    const moduleExports: Record<string, any> = {};
-    const moduleObj = { exports: moduleExports };
-    const w = dom.window as any;
+    type SandboxPluginCtor = new (app: unknown, manifest: unknown) => unknown;
+    const moduleExports: { default?: SandboxPluginCtor } = {};
+    const moduleObj: {
+      exports: SandboxPluginCtor | { default?: SandboxPluginCtor };
+    } = { exports: moduleExports };
+    const w = dom.window as unknown as Record<string, unknown>;
+    const globalRecord = globalThis as unknown as Record<string, unknown>;
     Object.defineProperty(w, "crypto", {
       value: crypto.webcrypto,
       configurable: true,
@@ -192,8 +220,8 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       "BroadcastChannel",
       "structuredClone",
     ]) {
-      if (!w[webApi] && (globalThis as any)[webApi]) {
-        w[webApi] = (globalThis as any)[webApi];
+      if (!w[webApi] && globalRecord[webApi]) {
+        w[webApi] = globalRecord[webApi];
       }
     }
     w.Worker = class FakeWebWorker {
@@ -212,7 +240,10 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
     vm.runInContext(bundledCode, dom.getInternalVMContext(), {
       filename: "main.js",
     });
-    const PluginClass = moduleObj.exports?.default ?? moduleObj.exports;
+    const rawExports = moduleObj.exports;
+    const PluginClass = (
+      typeof rawExports === "function" ? rawExports : rawExports?.default
+    ) as SandboxPluginCtor;
     assert.equal(
       typeof PluginClass,
       "function",
@@ -235,7 +266,13 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
     const graphStore = new Map<string, GraphEntry>();
     const uploadSessions = new Map<
       string,
-      { targetPath: string; chunks: Buffer[]; totalSize: number; mtimeMs: number; ctimeMs: number }
+      {
+        targetPath: string;
+        chunks: Buffer[];
+        totalSize: number;
+        mtimeMs: number;
+        ctimeMs: number;
+      }
     >();
     let putCount = 0;
     let refreshCount = 0;
@@ -249,7 +286,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         dir === "."
           ? "/drive/root:/Apps/remotely-save"
           : `/drive/root:/Apps/remotely-save/${dir}`;
-      const base: Record<string, any> = {
+      const base: Record<string, unknown> = {
         id: `id-${clean}`,
         name,
         size: entry.isFolder ? 0 : entry.content.byteLength,
@@ -293,7 +330,10 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       const body = await readReqBody(req);
 
       // 1. OAuth2 token endpoint
-      if (pathname === "/consumers/oauth2/v2.0/token" && req.method === "POST") {
+      if (
+        pathname === "/consumers/oauth2/v2.0/token" &&
+        req.method === "POST"
+      ) {
         const form = new URLSearchParams(body.toString("utf8"));
         if (form.get("grant_type") === "authorization_code") {
           res.writeHead(400, { "Content-Type": "application/json" });
@@ -337,7 +377,10 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       }
 
       // 3. Chunked upload session PUT (pre-signed URL, intentionally has NO Authorization header!)
-      if (pathname.startsWith("/upload-session-range/") && req.method === "PUT") {
+      if (
+        pathname.startsWith("/upload-session-range/") &&
+        req.method === "PUT"
+      ) {
         putCount += 1;
         const sid = pathname.slice("/upload-session-range/".length);
         const sess = uploadSessions.get(sid);
@@ -380,7 +423,9 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       // All Graph endpoints below require fresh Bearer token
       if (req.headers.authorization !== "Bearer fresh-access-token-123") {
         res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: { code: "InvalidAuthenticationToken" } }));
+        res.end(
+          JSON.stringify({ error: { code: "InvalidAuthenticationToken" } })
+        );
         return;
       }
 
@@ -538,7 +583,9 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       }
 
       res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `Unhandled route ${req.method} ${pathname}` }));
+      res.end(
+        JSON.stringify({ error: `Unhandled route ${req.method} ${pathname}` })
+      );
     });
     serverOrigin = srv.origin;
 
@@ -554,11 +601,11 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         `${serverOrigin}/consumers`,
         "expired-code",
         "verifier",
-        async (e: Error) => {
+        async (e: unknown) => {
           throw e;
         }
       );
-      assert.equal((authErr as any).error, "invalid_grant");
+      assert.equal((authErr as { error?: string }).error, "invalid_grant");
 
       // B. Prepare local disk-backed Obsidian Vault with notes, nested folder, and a >4MB file
       const { vault, fileManager, trashedPaths, toDiskPath } =
@@ -597,14 +644,14 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       });
 
       const fsLocal = new FakeFsLocal(
-        vault as any,
+        vault,
         false,
         false,
         ".obsidian",
         "remotely-save",
         undefined,
         "system",
-        fileManager as any,
+        fileManager,
         true
       );
       const fsRemote = new FakeFsOnedrive(
@@ -621,7 +668,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         fsRemote,
         fsEncrypt,
         undefined,
-        db as any,
+        db,
         "manual",
         "default",
         "vault-od-1",
@@ -637,18 +684,25 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         }
       );
       assert.ifError(syncErr);
-      assert.equal(refreshCount, 1, "Expired OneDrive token should auto-refresh once");
+      assert.equal(
+        refreshCount,
+        1,
+        "Expired OneDrive token should auto-refresh once"
+      );
       assert.equal(
         onedriveConfig.accessToken,
         "fresh-access-token-123",
         "Refreshed access token should be persisted"
       );
       assert.equal(
-        graphStore.get("OneDriveVault/daily/2027-01-02.md")?.content.toString("utf8"),
+        graphStore
+          .get("OneDriveVault/daily/2027-01-02.md")
+          ?.content.toString("utf8"),
         "# Hello OneDrive\nIntegration test!"
       );
       assert.equal(
-        graphStore.get("OneDriveVault/attachments/large.bin")?.content.byteLength,
+        graphStore.get("OneDriveVault/attachments/large.bin")?.content
+          .byteLength,
         4_200_000,
         ">4MB file should upload cleanly via createUploadSession"
       );
@@ -660,7 +714,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         fsRemote,
         fsEncrypt,
         undefined,
-        db as any,
+        db,
         "manual",
         "default",
         "vault-od-1",
@@ -696,7 +750,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         fsRemote,
         fsEncrypt,
         undefined,
-        db as any,
+        db,
         "manual",
         "default",
         "vault-od-1",
@@ -790,7 +844,10 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
           putRequests += 1;
           const meta: Record<string, string> = {};
           for (const [hk, hv] of Object.entries(req.headers)) {
-            if (hk.toLowerCase().startsWith("x-amz-meta-") && typeof hv === "string") {
+            if (
+              hk.toLowerCase().startsWith("x-amz-meta-") &&
+              typeof hv === "string"
+            ) {
               meta[hk.toLowerCase().slice("x-amz-meta-".length)] = hv;
             }
           }
@@ -893,14 +950,14 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         });
 
         const fsLocal = new FakeFsLocal(
-          vault as any,
+          vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "obsidian",
-          fileManager as any,
+          fileManager,
           false
         );
         const fsRemote = new FakeFsS3(s3Config);
@@ -917,7 +974,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
           fsRemote,
           fsEncrypt,
           undefined,
-          db as any,
+          db,
           "manual",
           "default",
           "vault-s3-1",
@@ -941,7 +998,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
           fsRemote,
           fsEncrypt,
           undefined,
-          db as any,
+          db,
           "manual",
           "default",
           "vault-s3-1",
@@ -974,7 +1031,11 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       string,
       { isDir: boolean; content: Buffer; mtimeMs: number }
     >();
-    davStore.set("/", { isDir: true, content: Buffer.alloc(0), mtimeMs: Date.now() });
+    davStore.set("/", {
+      isDir: true,
+      content: Buffer.alloc(0),
+      mtimeMs: Date.now(),
+    });
     let propfindCalls = 0;
     let injected429 = false;
     let putCount = 0;
@@ -1016,9 +1077,9 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
           return;
         }
         const depth = String(req.headers.depth ?? "1");
-        const entries: Array<[string, { isDir: boolean; content: Buffer; mtimeMs: number }]> = [
-          [p, target],
-        ];
+        const entries: Array<
+          [string, { isDir: boolean; content: Buffer; mtimeMs: number }]
+        > = [[p, target]];
         if (target.isDir && depth !== "0") {
           for (const [k, v] of davStore.entries()) {
             if (k === p || k === "/") continue;
@@ -1031,11 +1092,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         const responsesXml = entries
           .map(([k, v]) => {
             const href =
-              k === "/"
-                ? "/"
-                : v.isDir
-                  ? `${encodeURI(k)}/`
-                  : encodeURI(k);
+              k === "/" ? "/" : v.isDir ? `${encodeURI(k)}/` : encodeURI(k);
             return `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:getlastmodified>${new Date(
               v.mtimeMs
             ).toUTCString()}</d:getlastmodified>${
@@ -1045,7 +1102,9 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
             }</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
           })
           .join("");
-        res.writeHead(207, { "Content-Type": "application/xml; charset=utf-8" });
+        res.writeHead(207, {
+          "Content-Type": "application/xml; charset=utf-8",
+        });
         res.end(
           `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${responsesXml}</d:multistatus>`
         );
@@ -1155,17 +1214,21 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
       });
 
       const fsLocal = new FakeFsLocal(
-        vault as any,
+        vault,
         false,
         false,
         ".obsidian",
         "remotely-save",
         undefined,
         "obsidian",
-        fileManager as any,
+        fileManager,
         false
       );
-      const fsRemote = new FakeFsWebdav(webdavConfig, "DavVault", async () => {});
+      const fsRemote = new FakeFsWebdav(
+        webdavConfig,
+        "DavVault",
+        async () => {}
+      );
       const fsEncrypt = new FakeFsEncrypt(fsRemote, "", "openssl-base64");
       const db = createInMemoryInternalDBs();
 
@@ -1175,7 +1238,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         fsRemote,
         fsEncrypt,
         undefined,
-        db as any,
+        db,
         "manual",
         "default",
         "vault-dav-1",
@@ -1215,7 +1278,7 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         fsRemote,
         fsEncrypt,
         undefined,
-        db as any,
+        db,
         "manual",
         "default",
         "vault-dav-1",
@@ -1231,7 +1294,11 @@ describe("Integration: Browser/Mobile Target Purity & End-to-End Cloud Sync", fu
         }
       );
       assert.ifError(syncErr);
-      assert.equal(putCount, putsAfterRound1, "Second WebDAV sync must do 0 PUTs");
+      assert.equal(
+        putCount,
+        putsAfterRound1,
+        "Second WebDAV sync must do 0 PUTs"
+      );
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
       await deadPrimary.close();

@@ -1,7 +1,5 @@
-// @ts-ignore
 import {
   clearRecordedObsidianRequests,
-  recordedObsidianRequests,
   setObsidianUrlRewrites,
 } from "./static_assets/obsidianRuntimeMock.mjs";
 
@@ -29,7 +27,9 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
       });
     });
 
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
     const addr = server.address() as { port: number };
     const origin = `http://127.0.0.1:${addr.port}`;
     setObsidianUrlRewrites([["https://content.dropboxapi.com", origin]]);
@@ -53,7 +53,7 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
 
       const nowIso = "2027-01-02T08:00:00Z";
       // Override _init to wire a deterministic mock Dropbox SDK client while exercising _init's folder check
-      const mockClient: any = {
+      const mockClient = {
         async filesListFolder() {
           return {
             status: 200,
@@ -76,7 +76,8 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
         },
         async filesGetMetadata(arg: { path: string }) {
           const isRootOrDir =
-            arg.path === "/📚 Knowledge 🥳" || createdFolders.includes(arg.path);
+            arg.path === "/📚 Knowledge 🥳" ||
+            createdFolders.includes(arg.path);
           return {
             status: 200,
             result: isRootOrDir
@@ -113,7 +114,7 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
             },
           };
         },
-      };
+      } as unknown as NonNullable<FakeFsDropbox["dropbox"]>;
 
       // Exercise the real _init() vault folder check by intercepting Dropbox constructor instance
       const origInit = fsDropbox._init.bind(fsDropbox);
@@ -146,7 +147,9 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
       const folderEntity = await fsDropbox.mkdir("🎯 Projects/🚀 Launch/");
       assert.equal(folderEntity.key, "🎯 Projects/🚀 Launch/");
       assert.ok(createdFolders.includes("/📚 Knowledge 🥳"));
-      assert.ok(createdFolders.includes("/📚 Knowledge 🥳/🎯 Projects/🚀 Launch"));
+      assert.ok(
+        createdFolders.includes("/📚 Knowledge 🥳/🎯 Projects/🚀 Launch")
+      );
 
       // 2. writeFile with emojis (including ZWJ sequence & supplementary-plane emojis)
       const payload = new TextEncoder().encode("hello-emoji").buffer;
@@ -180,10 +183,7 @@ describe("Dropbox emoji file and folder name support (#1120)", () => {
       for await (const chunk of fsDropbox.readFileChunks(fileKey, 11, 64)) {
         downloaded.push(chunk);
       }
-      assert.equal(
-        Buffer.concat(downloaded).toString("utf8"),
-        "hello-emoji"
-      );
+      assert.equal(Buffer.concat(downloaded).toString("utf8"), "hello-emoji");
       assert.equal(receivedApiArgs.length, 1);
       assert.ok(
         /^[\x00-\x7f]+$/.test(receivedApiArgs[0]),

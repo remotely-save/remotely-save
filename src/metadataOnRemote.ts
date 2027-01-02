@@ -70,7 +70,7 @@ export const deserializeMetadataOnRemote = (x: string | ArrayBuffer) => {
     y1 = new TextDecoder().decode(x);
   }
 
-  let y2: any;
+  let y2: unknown;
   try {
     y2 = JSON.parse(y1);
   } catch (e) {
@@ -79,7 +79,7 @@ export const deserializeMetadataOnRemote = (x: string | ArrayBuffer) => {
     );
   }
 
-  if (!("readme" in y2 && "d" in y2)) {
+  if (typeof y2 !== "object" || y2 === null || !("readme" in y2 && "d" in y2)) {
     throw new Error(
       'invalid remote meta data file (no "readme" or "d" fields)!'
     );
@@ -87,11 +87,14 @@ export const deserializeMetadataOnRemote = (x: string | ArrayBuffer) => {
 
   let y3: string;
   try {
-    y3 = (
-      base64url.parse(reverseString(y2["d"]), {
-        out: Buffer.allocUnsafe as any,
+    const rawD = (y2 as { d: unknown }).d;
+    if (typeof rawD !== "string") {
+      throw new Error("d is not a string");
+    }
+    y3 = Buffer.from(
+      base64url.parse(reverseString(rawD), {
         loose: true,
-      }) as Buffer
+      })
     ).toString("utf-8");
   } catch (e) {
     throw new Error('invalid remote meta data file (invalid "d" field)!');

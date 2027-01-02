@@ -1,7 +1,8 @@
 import cloneDeep from "lodash/cloneDeep";
-import { type App, Modal, Notice, Setting } from "obsidian";
+import { type App, Modal, Notice, Setting, type TextComponent } from "obsidian";
+import type { SaveConfigFunc } from "../../src/baseTypes";
 import { getClient } from "../../src/fsGetter";
-import type { TransItemType } from "../../src/i18n";
+import type { TransFunc } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
 import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { ChangeRemoteBaseDirModal } from "../../src/settings";
@@ -15,14 +16,14 @@ class GoogleDriveAuthModal extends Modal {
   readonly authDiv: HTMLDivElement;
   readonly revokeAuthDiv: HTMLDivElement;
   readonly revokeAuthSetting: Setting;
-  readonly t: (x: TransItemType, vars?: any) => string;
+  readonly t: TransFunc;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
     authDiv: HTMLDivElement,
     revokeAuthDiv: HTMLDivElement,
     revokeAuthSetting: Setting,
-    t: (x: TransItemType, vars?: any) => string
+    t: TransFunc
   ) {
     super(app);
     this.plugin = plugin;
@@ -61,7 +62,7 @@ class GoogleDriveAuthModal extends Modal {
     });
 
     let refreshToken = "";
-    let tokenTextComp: { setValue: (v: string) => any } | undefined;
+    let tokenTextComp: TextComponent | undefined;
     new Setting(contentEl)
       .setName(t("modal_googledrivce_maualinput"))
       .setDesc(t("modal_googledrivce_maualinput_desc"))
@@ -146,13 +147,13 @@ class GoogleDriveRevokeAuthModal extends Modal {
   readonly plugin: RemotelySavePlugin;
   readonly authDiv: HTMLDivElement;
   readonly revokeAuthDiv: HTMLDivElement;
-  readonly t: (x: TransItemType, vars?: any) => string;
+  readonly t: TransFunc;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
     authDiv: HTMLDivElement,
     revokeAuthDiv: HTMLDivElement,
-    t: (x: TransItemType, vars?: any) => string
+    t: TransFunc
   ) {
     super(app);
     this.plugin = plugin;
@@ -217,10 +218,10 @@ class GoogleDriveRevokeAuthModal extends Modal {
 
 export const generateGoogleDriveSettingsPart = (
   containerEl: HTMLElement,
-  t: (x: TransItemType, vars?: any) => string,
+  t: TransFunc,
   app: App,
   plugin: RemotelySavePlugin,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   const googleDriveDiv = containerEl.createEl("div", {
     cls: "googledrive-hide",
@@ -375,7 +376,7 @@ export const generateGoogleDriveSettingsPart = (
           plugin.saveSettings()
         );
         const errors = { msg: "" };
-        const res = await client.checkConnect((err: any) => {
+        const res = await client.checkConnect((err: unknown) => {
           errors.msg = `${err}`;
         });
         if (res) {

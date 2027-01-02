@@ -1,7 +1,8 @@
 import cloneDeep from "lodash/cloneDeep";
 import { type App, Modal, Notice, Setting } from "obsidian";
+import type { SaveConfigFunc } from "../../src/baseTypes";
 import { getClient } from "../../src/fsGetter";
-import type { TransItemType } from "../../src/i18n";
+import type { TransFunc } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
 import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { wrapTextWithPasswordHide } from "../../src/settings";
@@ -23,7 +24,7 @@ class ChangeAzureBlobStorageRemotePrefixModal extends Modal {
     markRemotelySaveModal(this);
     const { contentEl } = this;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -74,10 +75,10 @@ class ChangeAzureBlobStorageRemotePrefixModal extends Modal {
 
 export const generateAzureBlobStorageSettingsPart = (
   containerEl: HTMLElement,
-  t: (x: TransItemType, vars?: any) => string,
+  t: TransFunc,
   app: App,
   plugin: RemotelySavePlugin,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   const azureBlobStorageDiv = containerEl.createEl("div", {
     cls: "azureblobstorage-hide",
@@ -274,7 +275,7 @@ export const generateAzureBlobStorageSettingsPart = (
           plugin.saveSettings()
         );
         const errors = { msg: "" };
-        const res = await client.checkConnect((err: any) => {
+        const res = await client.checkConnect((err: unknown) => {
           errors.msg = `${err}`;
         });
         if (res) {

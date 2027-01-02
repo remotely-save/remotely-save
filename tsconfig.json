@@ -1,6 +1,5 @@
 {
   "compilerOptions": {
-    "baseUrl": ".",
     "inlineSourceMap": true,
     "inlineSources": true,
     "module": "ESNext",
@@ -8,14 +7,17 @@
     "strict": true,
     "allowJs": true,
     "noImplicitAny": true,
-    "moduleResolution": "node",
-    // "allowSyntheticDefaultImports": true,
+    "moduleResolution": "bundler",
+    "customConditions": ["browser"],
     "resolveJsonModule": true,
     "esModuleInterop": true,
     "importHelpers": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "lib": ["dom", "es2020", "scripthost", "webworker"]
+    "typeRoots": ["./src/webTypes"],
+    "types": [],
+    "lib": ["dom", "es2020", "webworker"]
   },
-  "include": ["src/global.d.ts", "**/*.ts"]
+  "include": ["src/webPolyfills.d.ts", "src/**/*.ts", "pro/src/**/*.ts"],
+  "exclude": ["node_modules", "tests", "pro/tests"]
 }

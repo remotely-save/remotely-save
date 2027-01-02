@@ -1,4 +1,3 @@
-// @ts-ignore
 import {
   Notice,
   createDiskBackedObsidianVault,
@@ -12,11 +11,12 @@ import http from "http";
 import os from "os";
 import path from "path";
 import cloneDeep from "lodash/cloneDeep";
+import type { App, PluginManifest } from "obsidian";
+import { I18n } from "../src/i18n";
 import RemotelySavePlugin, {
   DEFAULT_SETTINGS,
   shouldShowSyncNotice,
 } from "../src/main";
-import { I18n } from "../src/i18n";
 
 describe("Startup auto-sync optional toast notifications (#940, #1057)", () => {
   it("evaluates shouldShowSyncNotice accurately across all trigger sources", () => {
@@ -67,13 +67,16 @@ describe("Startup auto-sync optional toast notifications (#940, #1057)", () => {
       res.end();
     });
 
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
     const port = (server.address() as { port: number }).port;
 
     const recordedNotices: string[] = [];
     const OrigNotice = obsidianMockModule.Notice;
-    if ((globalThis as any).window) {
-      (globalThis as any).window.moment = obsidianMockModule.moment;
+    const g = globalThis as typeof globalThis & { window?: Window };
+    if (g.window) {
+      g.window.moment = obsidianMockModule.moment;
     }
     obsidianMockModule.Notice = class RecordingNotice extends Notice {
       constructor(msg: string) {
@@ -87,13 +90,13 @@ describe("Startup auto-sync optional toast notifications (#940, #1057)", () => {
         tmpDir,
         "InitNotifyVault"
       );
-      const app = { vault, fileManager };
-      const plugin = new RemotelySavePlugin(app as any, {
+      const app = { vault, fileManager } as Partial<App> as App;
+      const plugin = new RemotelySavePlugin(app, {
         id: "remotely-save",
         name: "Remotely Save",
         version: "0.5.27",
-      } as any);
-      plugin.db = createInMemoryInternalDBs() as any;
+      } as Partial<PluginManifest> as PluginManifest);
+      plugin.db = createInMemoryInternalDBs();
       plugin.vaultRandomID = "vault-init-notify";
       plugin.isSyncing = false;
       plugin.i18n = new I18n("en", async () => {});
@@ -136,7 +139,12 @@ describe("Startup auto-sync optional toast notifications (#940, #1057)", () => {
       failRemote = true;
       await plugin.syncRun("auto_once_init");
       assert.ok(
-        recordedNotices.some((m) => m.includes("500") || m.toLowerCase().includes("error") || m.toLowerCase().includes("invalid")),
+        recordedNotices.some(
+          (m) =>
+            m.includes("500") ||
+            m.toLowerCase().includes("error") ||
+            m.toLowerCase().includes("invalid")
+        ),
         `expected error notice on startup failure, got ${JSON.stringify(recordedNotices)}`
       );
 

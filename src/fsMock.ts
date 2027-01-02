@@ -1,4 +1,4 @@
-import type { Entity } from "./baseTypes";
+import type { CheckConnectCallbackFunc, Entity } from "./baseTypes";
 import { FakeFs } from "./fsAll";
 
 export class FakeFsMock extends FakeFs {
@@ -46,7 +46,9 @@ export class FakeFsMock extends FakeFs {
     throw new Error("Method not implemented.");
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     return await this.checkConnectCommonOps(callbackFunc);
   }
 
@@ -54,7 +56,7 @@ export class FakeFsMock extends FakeFs {
     throw new Error("Method not implemented.");
   }
 
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     throw new Error("Method not implemented.");
   }
 

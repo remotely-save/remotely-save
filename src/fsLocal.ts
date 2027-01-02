@@ -1,17 +1,16 @@
-import { DEFAULT_DEBUG_FOLDER, type Entity } from "./baseTypes";
+import { nanoid } from "nanoid";
+import {
+  type CheckConnectCallbackFunc,
+  DEFAULT_DEBUG_FOLDER,
+  type Entity,
+} from "./baseTypes";
 import {
   DEFAULT_STREAM_CHUNK_SIZE,
   FakeFs,
   rechunkAsyncIterable,
 } from "./fsAll";
-import { nanoid } from "nanoid";
 
-import {
-  type FileManager,
-  TFile,
-  TFolder,
-  type Vault,
-} from "obsidian";
+import { type FileManager, TFile, TFolder, type Vault } from "obsidian";
 import {
   bufferToArrayBuffer,
   mkdirpInVault,
@@ -234,7 +233,10 @@ export class FakeFsLocal extends FakeFs {
         }
       };
 
-      for await (const chunk of rechunkAsyncIterable(rawReaderGen(), chunkSize)) {
+      for await (const chunk of rechunkAsyncIterable(
+        rawReaderGen(),
+        chunkSize
+      )) {
         emittedBytes += chunk.byteLength;
         yield chunk;
       }
@@ -386,7 +388,9 @@ export class FakeFsLocal extends FakeFs {
       }
     }
   }
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    _callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     return true;
   }
 
@@ -394,7 +398,7 @@ export class FakeFsLocal extends FakeFs {
     throw new Error("Method not implemented.");
   }
 
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     throw new Error("Method not implemented.");
   }
 

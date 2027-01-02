@@ -90,7 +90,10 @@ describe("HTTP 429 exponential backoff retry (withRetryOn429)", () => {
           delays.push(ms);
         }
       ),
-      (err: any) => err?.status === 429 && err?.message === "persistent 429"
+      (err: unknown) =>
+        (err as { status?: number; message?: string })?.status === 429 &&
+        (err as { status?: number; message?: string })?.message ===
+          "persistent 429"
     );
     assert.equal(calls, 6); // 1 initial attempt + 5 retries
     assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000]);
@@ -113,7 +116,7 @@ describe("HTTP 429 exponential backoff retry (withRetryOn429)", () => {
             delays.push(ms);
           }
         ),
-        (err: any) => err?.status === status
+        (err: unknown) => (err as { status?: number })?.status === status
       );
       assert.equal(calls, 1);
       assert.deepEqual(delays, []);
@@ -134,7 +137,7 @@ describe("HTTP 429 exponential backoff retry (withRetryOn429)", () => {
             async () => assert.fail("should not sleep")
           );
         },
-        (err: any) => err === thrown
+        (err: unknown) => err === thrown
       );
     }
   });

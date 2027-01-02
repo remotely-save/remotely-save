@@ -10,6 +10,8 @@ const LANGS = merge(LANGS_BASIC, LANGS_PRO);
 export type LangType = keyof typeof LANGS;
 export type LangTypeAndAuto = LangType | "auto";
 export type TransItemType = keyof (typeof LANGS)["en"];
+export type TransVars = Record<string, string | number | boolean | undefined>;
+export type TransFunc = (x: TransItemType, vars?: TransVars) => string;
 
 export class I18n {
   lang: LangTypeAndAuto;
@@ -50,7 +52,7 @@ export class I18n {
     return res;
   }
 
-  t(key: TransItemType, vars?: Record<string, string>) {
+  t(key: TransItemType, vars?: TransVars) {
     if (vars === undefined) {
       return this._get(key);
     }

@@ -1,4 +1,3 @@
-// @ts-ignore
 import {
   Platform,
   clearRecordedObsidianRequests,
@@ -34,9 +33,7 @@ import { DEFAULT_WEBDAV_CONFIG, FakeFsWebdav } from "../../src/fsWebdav";
 import { DEFAULT_SETTINGS } from "../../src/main";
 import { syncer } from "../src/sync";
 
-function listenRandomPort(
-  handler: http.RequestListener
-): Promise<{
+function listenRandomPort(handler: http.RequestListener): Promise<{
   server: http.Server;
   origin: string;
   close: () => Promise<void>;
@@ -65,9 +62,7 @@ function listenRandomPort(
 function readReqBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (c) =>
-      chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
-    );
+    req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -129,14 +124,14 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
   const LARGE_SIZE = 16 * 1024 * 1024 + 12345;
 
   beforeEach(() => {
-    if (
-      typeof (globalThis as any).window !== "object" ||
-      !(globalThis as any).window
-    ) {
-      (globalThis as any).window = globalThis;
+    const g = globalThis as typeof globalThis & {
+      window?: Window & typeof globalThis;
+    };
+    if (typeof g.window !== "object" || !g.window) {
+      g.window = globalThis as unknown as Window & typeof globalThis;
     }
-    (globalThis as any).window.moment = obsidianMockModule.moment;
-    Object.defineProperty((globalThis as any).window, "crypto", {
+    g.window.moment = obsidianMockModule.moment;
+    Object.defineProperty(g.window, "crypto", {
       value: crypto.webcrypto,
       configurable: true,
       writable: true,
@@ -166,11 +161,7 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
         const step = 131_001; // deliberately unaligned with 64 KiB
         while (pos < plain.byteLength) {
           const end = Math.min(pos + step, plain.byteLength);
-          yield new Uint8Array(
-            plain.buffer,
-            plain.byteOffset + pos,
-            end - pos
-          );
+          yield new Uint8Array(plain.buffer, plain.byteOffset + pos, end - pos);
           pos = end;
         }
       };
@@ -305,7 +296,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
           const uploadId = `mp-${++multipartUploadCount}`;
           const meta: Record<string, string> = {};
           for (const [hk, hv] of Object.entries(req.headers)) {
-            if (hk.toLowerCase().startsWith("x-amz-meta-") && typeof hv === "string") {
+            if (
+              hk.toLowerCase().startsWith("x-amz-meta-") &&
+              typeof hv === "string"
+            ) {
               meta[hk.toLowerCase().slice("x-amz-meta-".length)] = hv;
             }
           }
@@ -330,7 +324,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
           u.searchParams.has("uploadId")
         ) {
           const uploadId = u.searchParams.get("uploadId")!;
-          const partNum = Number.parseInt(u.searchParams.get("partNumber")!, 10);
+          const partNum = Number.parseInt(
+            u.searchParams.get("partNumber")!,
+            10
+          );
           const body = await readReqBody(req);
           maxUploadBodyBytes = Math.max(maxUploadBodyBytes, body.byteLength);
           const sess = multipartSessions.get(uploadId);
@@ -383,7 +380,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
           maxUploadBodyBytes = Math.max(maxUploadBodyBytes, body.byteLength);
           const meta: Record<string, string> = {};
           for (const [hk, hv] of Object.entries(req.headers)) {
-            if (hk.toLowerCase().startsWith("x-amz-meta-") && typeof hv === "string") {
+            if (
+              hk.toLowerCase().startsWith("x-amz-meta-") &&
+              typeof hv === "string"
+            ) {
               meta[hk.toLowerCase().slice("x-amz-meta-".length)] = hv;
             }
           }
@@ -470,11 +470,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
         const vaultB = createDiskBackedObsidianVault(tmpB, "S3LargeB");
         const baseTime = 1770000000000;
 
-        await vaultA.vault.adapter.writeBinary(
-          "media/recording.mp4",
-          plain,
-          { mtime: baseTime, ctime: baseTime }
-        );
+        await vaultA.vault.adapter.writeBinary("media/recording.mp4", plain, {
+          mtime: baseTime,
+          ctime: baseTime,
+        });
         vaultA.adapterStats.readBinaryCalls = 0;
         vaultA.adapterStats.getResourcePathCalls = 0;
 
@@ -499,29 +498,25 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
         // 1. Upload from Vault A -> S3
         const fsLocalA = new FakeFsLocal(
-          vaultA.vault as any,
+          vaultA.vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "system",
-          vaultA.fileManager as any,
+          vaultA.fileManager,
           true
         );
         const fsRemoteA = new FakeFsS3(s3Config);
-        const fsEncA = new FakeFsEncrypt(
-          fsRemoteA,
-          mode.password,
-          mode.method
-        );
+        const fsEncA = new FakeFsEncrypt(fsRemoteA, mode.password, mode.method);
         let syncErr: Error | undefined;
         await syncer(
           fsLocalA,
           fsRemoteA,
           fsEncA,
           undefined,
-          createInMemoryInternalDBs() as any,
+          createInMemoryInternalDBs(),
           "manual",
           "default",
           "vault-s3-a",
@@ -541,28 +536,24 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
         // 2. Download from S3 -> empty Vault B
         const fsLocalB = new FakeFsLocal(
-          vaultB.vault as any,
+          vaultB.vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "system",
-          vaultB.fileManager as any,
+          vaultB.fileManager,
           true
         );
         const fsRemoteB = new FakeFsS3(s3Config);
-        const fsEncB = new FakeFsEncrypt(
-          fsRemoteB,
-          mode.password,
-          mode.method
-        );
+        const fsEncB = new FakeFsEncrypt(fsRemoteB, mode.password, mode.method);
         await syncer(
           fsLocalB,
           fsRemoteB,
           fsEncB,
           undefined,
-          createInMemoryInternalDBs() as any,
+          createInMemoryInternalDBs(),
           "manual",
           "default",
           "vault-s3-b",
@@ -705,11 +696,16 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       const u = new URL(req.url || "/", "http://127.0.0.1");
       const pathname = u.pathname;
 
-      if (req.method === "GET" && pathname === "/v1.0/drive/special/approot/children") {
+      if (
+        req.method === "GET" &&
+        pathname === "/v1.0/drive/special/approot/children"
+      ) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
-            value: [makeDriveItem("ODLargeVault", graphStore.get("ODLargeVault")!)],
+            value: [
+              makeDriveItem("ODLargeVault", graphStore.get("ODLargeVault")!),
+            ],
           })
         );
         return;
@@ -724,7 +720,9 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
         const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(cr);
         if (!sess || !m) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Missing session or Content-Range" }));
+          res.end(
+            JSON.stringify({ error: "Missing session or Content-Range" })
+          );
           return;
         }
         const start = Number.parseInt(m[1], 10);
@@ -803,7 +801,7 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
         const rest = decodeURIComponent(pathname.slice(approotPrefix.length));
         if (req.method === "GET" && rest.endsWith(":/delta")) {
           const baseDir = rest.slice(0, -":/delta".length);
-          const items: any[] = [];
+          const items: Array<ReturnType<typeof makeDriveItem>> = [];
           for (const [k, v] of graphStore.entries()) {
             if (k === baseDir || k.startsWith(`${baseDir}/`)) {
               items.push(makeDriveItem(k, v));
@@ -836,7 +834,9 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
           });
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(
-            JSON.stringify({ uploadUrl: `${serverOrigin}/upload-session/${sid}` })
+            JSON.stringify({
+              uploadUrl: `${serverOrigin}/upload-session/${sid}`,
+            })
           );
           return;
         }
@@ -917,20 +917,20 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       let syncErr: Error | undefined;
       await syncer(
         new FakeFsLocal(
-          vaultA.vault as any,
+          vaultA.vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "system",
-          vaultA.fileManager as any,
+          vaultA.fileManager,
           true
         ),
         fsRemoteA,
         fsEncA,
         undefined,
-        createInMemoryInternalDBs() as any,
+        createInMemoryInternalDBs(),
         "manual",
         "default",
         "od-lg-a",
@@ -948,7 +948,11 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       await fsEncA.closeResources();
       assert.ifError(syncErr);
       assert.equal(vaultA.adapterStats.readBinaryCalls, 0);
-      assert.equal(sessionChunksReceived, 4, "16.01 MiB encrypted stream must upload in 4 320KiB-aligned chunks");
+      assert.equal(
+        sessionChunksReceived,
+        4,
+        "16.01 MiB encrypted stream must upload in 4 320KiB-aligned chunks"
+      );
 
       // Download OneDrive -> Vault B
       const fsRemoteB = new FakeFsOnedrive(
@@ -959,20 +963,20 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       const fsEncB = new FakeFsEncrypt(fsRemoteB, password, "rclone-base64");
       await syncer(
         new FakeFsLocal(
-          vaultB.vault as any,
+          vaultB.vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "system",
-          vaultB.fileManager as any,
+          vaultB.fileManager,
           true
         ),
         fsRemoteB,
         fsEncB,
         undefined,
-        createInMemoryInternalDBs() as any,
+        createInMemoryInternalDBs(),
         "manual",
         "default",
         "od-lg-b",
@@ -1006,7 +1010,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
     const plainHash = sha256Hex(plain);
 
     for (const ignoreRangeOnServer of [false, true]) {
-      const davFiles = new Map<string, { isDir: boolean; body: Buffer; mtimeMs: number }>();
+      const davFiles = new Map<
+        string,
+        { isDir: boolean; body: Buffer; mtimeMs: number }
+      >();
       davFiles.set("/DavVault", {
         isDir: true,
         body: Buffer.alloc(0),
@@ -1017,7 +1024,8 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
       const srv = await listenRandomPort(async (req, res) => {
         const u = new URL(req.url || "/", "http://127.0.0.1");
-        const pathname = decodeURIComponent(u.pathname).replace(/\/+$/, "") || "/";
+        const pathname =
+          decodeURIComponent(u.pathname).replace(/\/+$/, "") || "/";
 
         if (req.method === "OPTIONS") {
           res.writeHead(200, {
@@ -1078,7 +1086,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
             return;
           }
           const responses: string[] = [];
-          const pushXml = (p: string, e: { isDir: boolean; body: Buffer; mtimeMs: number }) => {
+          const pushXml = (
+            p: string,
+            e: { isDir: boolean; body: Buffer; mtimeMs: number }
+          ) => {
             const href = encodeURI(e.isDir ? `${p}/` : p);
             responses.push(
               `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:getlastmodified>${new Date(
@@ -1098,7 +1109,9 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
               }
             }
           }
-          res.writeHead(207, { "Content-Type": "application/xml; charset=utf-8" });
+          res.writeHead(207, {
+            "Content-Type": "application/xml; charset=utf-8",
+          });
           res.end(
             `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${responses.join(
               ""
@@ -1178,20 +1191,20 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
         let syncErr: Error | undefined;
         await syncer(
           new FakeFsLocal(
-            vaultA.vault as any,
+            vaultA.vault,
             false,
             false,
             ".obsidian",
             "remotely-save",
             undefined,
             "system",
-            vaultA.fileManager as any,
+            vaultA.fileManager,
             true
           ),
           fsRemoteA,
           fsEncA,
           undefined,
-          createInMemoryInternalDBs() as any,
+          createInMemoryInternalDBs(),
           "manual",
           "default",
           "dav-a",
@@ -1215,20 +1228,20 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
         const fsEncB = new FakeFsEncrypt(fsRemoteB, "", "openssl-base64");
         await syncer(
           new FakeFsLocal(
-            vaultB.vault as any,
+            vaultB.vault,
             false,
             false,
             ".obsidian",
             "remotely-save",
             undefined,
             "system",
-            vaultB.fileManager as any,
+            vaultB.fileManager,
             true
           ),
           fsRemoteB,
           fsEncB,
           undefined,
-          createInMemoryInternalDBs() as any,
+          createInMemoryInternalDBs(),
           "manual",
           "default",
           "dav-b",
@@ -1261,7 +1274,10 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
     const plain = makeDeterministicLargeBuffer(LARGE_SIZE);
     const plainHash = sha256Hex(plain);
 
-    const dbxFiles = new Map<string, { isDir: boolean; body: Buffer; mtimeStr: string }>();
+    const dbxFiles = new Map<
+      string,
+      { isDir: boolean; body: Buffer; mtimeStr: string }
+    >();
     dbxFiles.set("/DbxVault", {
       isDir: true,
       body: Buffer.alloc(0),
@@ -1279,7 +1295,7 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
 
       if (p === "/2/files/list_folder") {
         const body = JSON.parse((await readReqBody(req)).toString("utf8"));
-        const entries: any[] = [];
+        const entries: Array<Record<string, unknown>> = [];
         if (body.path === "") {
           entries.push({
             ".tag": "folder",
@@ -1496,20 +1512,20 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       let syncErr: Error | undefined;
       await syncer(
         new FakeFsLocal(
-          vaultA.vault as any,
+          vaultA.vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "system",
-          vaultA.fileManager as any,
+          vaultA.fileManager,
           true
         ),
         fsRemoteA,
         fsEncA,
         undefined,
-        createInMemoryInternalDBs() as any,
+        createInMemoryInternalDBs(),
         "manual",
         "default",
         "dbx-a",
@@ -1534,20 +1550,20 @@ describe("Large File (>=15 MiB) Chunked Streaming Upload & Range Download (Plain
       const fsEncB = new FakeFsEncrypt(fsRemoteB, "", "openssl-base64");
       await syncer(
         new FakeFsLocal(
-          vaultB.vault as any,
+          vaultB.vault,
           false,
           false,
           ".obsidian",
           "remotely-save",
           undefined,
           "system",
-          vaultB.fileManager as any,
+          vaultB.fileManager,
           true
         ),
         fsRemoteB,
         fsEncB,
         undefined,
-        createInMemoryInternalDBs() as any,
+        createInMemoryInternalDBs(),
         "manual",
         "default",
         "dbx-b",

@@ -1,8 +1,10 @@
 import { nanoid } from "nanoid";
 import {
+  type ErrorCallbackFunc,
   OAUTH2_FORCE_EXPIRE_MILLISECONDS,
   type RemotelySavePluginSettings,
   type SUPPORTED_SERVICES_TYPE,
+  type SaveConfigFunc,
 } from "../../src/baseTypes";
 import {
   COMMAND_CALLBACK_PRO,
@@ -46,7 +48,7 @@ export const generateAuthUrlAndCodeVerifierChallenge = async (
 export const sendAuthReq = async (
   verifier: string,
   authCode: string,
-  errorCallBack: any
+  errorCallBack?: ErrorCallbackFunc
 ) => {
   const appKey = PRO_CLIENT_ID ?? "cli-"; // hard-code
   try {
@@ -63,7 +65,7 @@ export const sendAuthReq = async (
       method: "POST",
       body: new URLSearchParams(k),
     });
-    const resp2 = await resp1.json();
+    const resp2 = (await resp1.json()) as AuthResError | AuthResSucc;
     return resp2;
   } catch (e) {
     console.error(e);
@@ -109,7 +111,7 @@ interface AuthResSucc {
 export const setConfigBySuccessfullAuthInplace = async (
   config: ProConfig,
   authRes: AuthResError | AuthResSucc,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   if (authRes.error !== undefined) {
     throw Error(
@@ -136,7 +138,7 @@ export const setConfigBySuccessfullAuthInplace = async (
 
 export const getAccessToken = async (
   config: ProConfig,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   const ts = Date.now();
   if (
@@ -171,7 +173,7 @@ export const getAccessToken = async (
 export const getAndSaveProFeatures = async (
   config: ProConfig,
   pluginVersion: string,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   const access = await getAccessToken(config, saveUpdatedConfigFunc);
 
@@ -194,7 +196,7 @@ export const getAndSaveProFeatures = async (
 export const getAndSaveProEmail = async (
   config: ProConfig,
   pluginVersion: string,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   const access = await getAccessToken(config, saveUpdatedConfigFunc);
 
@@ -221,7 +223,7 @@ export const getAndSaveProEmail = async (
 export const checkProRunnableAndFixInplace = async (
   config: RemotelySavePluginSettings,
   pluginVersion: string,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ): Promise<true> => {
   console.debug(`checkProRunnableAndFixInplace`);
 

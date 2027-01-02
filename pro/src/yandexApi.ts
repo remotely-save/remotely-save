@@ -26,7 +26,7 @@ export interface Resource {
   type?: "dir" | "file";
   mime_type?: string;
   size?: number;
-  exif?: Record<any, any>;
+  exif?: Record<string, unknown>;
 }
 
 type SortType = string;
@@ -99,7 +99,7 @@ export class YandexApi {
     endPoint: string,
     returnType: "json" | "arrayBuffer" | "raw",
     queryParams?: Record<string, string>,
-    body?: any,
+    body?: BodyInit,
     requestContentType?: string
   ) {
     let p = "";
@@ -197,7 +197,7 @@ export class YandexApi {
 
   async diskResourcesPatch(
     path: string,
-    custom_properties: Record<string, string | null>,
+    custom_properties: Record<string, string | null | undefined>,
     fields?: string[]
   ) {
     const params: Record<string, string> = {

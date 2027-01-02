@@ -1,7 +1,8 @@
 import cloneDeep from "lodash/cloneDeep";
 import { type App, Modal, Notice, Platform, Setting } from "obsidian";
+import type { SaveConfigFunc } from "../../src/baseTypes";
 import { getClient } from "../../src/fsGetter";
-import type { TransItemType } from "../../src/i18n";
+import type { TransFunc } from "../../src/i18n";
 import type RemotelySavePlugin from "../../src/main";
 import { markRemotelySaveModal, stringToFragment } from "../../src/misc";
 import { ChangeRemoteBaseDirModal } from "../../src/settings";
@@ -40,7 +41,7 @@ export class OnedriveFullAuthModal extends Modal {
     );
     this.plugin.oauth2Info.verifier = verifier;
 
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -105,7 +106,7 @@ export class OnedriveFullRevokeAuthModal extends Modal {
   async onOpen() {
     markRemotelySaveModal(this);
     const { contentEl } = this;
-    const t = (x: TransItemType, vars?: any) => {
+    const t: TransFunc = (x, vars) => {
       return this.plugin.i18n.t(x, vars);
     };
 
@@ -159,10 +160,10 @@ export class OnedriveFullRevokeAuthModal extends Modal {
 
 export const generateOnedriveFullSettingsPart = (
   containerEl: HTMLElement,
-  t: (x: TransItemType, vars?: any) => string,
+  t: TransFunc,
   app: App,
   plugin: RemotelySavePlugin,
-  saveUpdatedConfigFunc: () => Promise<any> | undefined
+  saveUpdatedConfigFunc: SaveConfigFunc | undefined
 ) => {
   const onedriveFullDiv = containerEl.createEl("div", {
     cls: "onedrivefull-hide",
@@ -319,7 +320,7 @@ export const generateOnedriveFullSettingsPart = (
           plugin.saveSettings()
         );
         const errors = { msg: "" };
-        const res = await client.checkConnect((err: any) => {
+        const res = await client.checkConnect((err: unknown) => {
           errors.msg = `${err}`;
         });
         if (res) {

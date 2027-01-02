@@ -157,23 +157,43 @@ describe("Mobile UI CSS Isolation & Unload Cleanup", () => {
       </html>`
     );
 
-    const prevDocument = (globalThis as any).document;
-    const prevWindow = (globalThis as any).window;
-    const prevMutationObserver = (globalThis as any).MutationObserver;
-    const prevHTMLElement = (globalThis as any).HTMLElement;
+    const g = globalThis as unknown as {
+      document: Document | undefined;
+      window: (Window & typeof globalThis) | undefined;
+      MutationObserver: typeof MutationObserver | undefined;
+      HTMLElement: typeof HTMLElement | undefined;
+    };
+    const prevDocument = g.document;
+    const prevWindow = g.window;
+    const prevMutationObserver = g.MutationObserver;
+    const prevHTMLElement = g.HTMLElement;
 
-    const listeners = new Set<(...args: any[]) => void>();
-    (dom.window as any).innerHeight = 800;
-    (dom.window as any).visualViewport = {
+    const listeners = new Set<EventListenerOrEventListenerObject>();
+    const domWin = dom.window as unknown as Omit<
+      Window & typeof globalThis,
+      "innerHeight" | "visualViewport"
+    > & {
+      innerHeight: number;
+      visualViewport: Pick<
+        VisualViewport,
+        "height" | "addEventListener" | "removeEventListener"
+      >;
+    };
+    domWin.innerHeight = 800;
+    domWin.visualViewport = {
       height: 800,
-      addEventListener: (_ev: string, fn: any) => listeners.add(fn),
-      removeEventListener: (_ev: string, fn: any) => listeners.delete(fn),
+      addEventListener: (_ev: string, fn: EventListenerOrEventListenerObject) =>
+        listeners.add(fn),
+      removeEventListener: (
+        _ev: string,
+        fn: EventListenerOrEventListenerObject
+      ) => listeners.delete(fn),
     };
 
-    (globalThis as any).document = dom.window.document;
-    (globalThis as any).window = dom.window;
-    (globalThis as any).MutationObserver = dom.window.MutationObserver;
-    (globalThis as any).HTMLElement = dom.window.HTMLElement;
+    g.document = dom.window.document;
+    g.window = domWin as unknown as Window & typeof globalThis;
+    g.MutationObserver = dom.window.MutationObserver;
+    g.HTMLElement = dom.window.HTMLElement;
 
     try {
       const statusbar = dom.window.document.querySelector(
@@ -200,10 +220,10 @@ describe("Mobile UI CSS Isolation & Unload Cleanup", () => {
       });
       assert.equal(listeners.size, 0);
     } finally {
-      (globalThis as any).document = prevDocument;
-      (globalThis as any).window = prevWindow;
-      (globalThis as any).MutationObserver = prevMutationObserver;
-      (globalThis as any).HTMLElement = prevHTMLElement;
+      g.document = prevDocument;
+      g.window = prevWindow;
+      g.MutationObserver = prevMutationObserver;
+      g.HTMLElement = prevHTMLElement;
     }
   });
 });

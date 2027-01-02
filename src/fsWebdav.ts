@@ -1,4 +1,3 @@
-import { chooseWebdavAddress } from "./webdavFallback";
 import { Buffer } from "buffer";
 import { Queue } from "@fyears/tsqueue";
 import { getReasonPhrase } from "http-status-codes/build/cjs/utils-functions";
@@ -6,14 +5,23 @@ import chunk from "lodash/chunk";
 import cloneDeep from "lodash/cloneDeep";
 import flatten from "lodash/flatten";
 import { Platform, type RequestUrlParam, requestUrl } from "obsidian";
+import {
+  AuthType,
+  type BufferLike,
+  type CreateDirectoryOptions,
+  type FileStat,
+  type ProgressEvent,
+  type RequestOptionsWithState,
+  type WebDAVClient,
+  createClient,
+  getPatcher,
+} from "webdav/web";
 import type {
-  FileStat,
-  RequestOptionsWithState,
-  WebDAVClient,
-  // Response,
-  // ResponseDataDetailed,
-} from "webdav";
-import type { Entity, WebdavConfig } from "./baseTypes";
+  CheckConnectCallbackFunc,
+  Entity,
+  SaveConfigFunc,
+  WebdavConfig,
+} from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
 import {
   DEFAULT_STREAM_CHUNK_SIZE,
@@ -26,6 +34,7 @@ import {
   splitFileSizeToChunkRanges,
   withRetryOn429,
 } from "./misc";
+import { chooseWebdavAddress } from "./webdavFallback";
 
 /**
  * https://stackoverflow.com/questions/32850898/how-to-check-if-a-string-has-any-non-iso-8859-1-characters-with-javascript
@@ -47,12 +56,11 @@ function objKeyToLower(obj: Record<string, string>) {
   );
 }
 
-// @ts-ignore
-import { getPatcher } from "webdav/dist/web/index.js";
 if (VALID_REQURL) {
   getPatcher().patch(
     "request",
-    async (options: RequestOptionsWithState): Promise<Response> => {
+    async (rawOptions: unknown): Promise<globalThis.Response> => {
+      const options = rawOptions as RequestOptionsWithState;
       const transformedHeaders = objKeyToLower({ ...options.headers });
       delete transformedHeaders["host"];
       delete transformedHeaders["content-length"];
@@ -153,10 +161,6 @@ if (VALID_REQURL) {
     }
   );
 }
-
-// @ts-ignore
-// biome-ignore lint: we want to ts-ignore the next line
-import { AuthType, BufferLike, createClient } from "webdav/dist/web/index.js";
 
 export const DEFAULT_WEBDAV_CONFIG = {
   address: "",
@@ -274,7 +278,7 @@ export class FakeFsWebdav extends FakeFs {
   remoteBaseDir: string;
   client!: WebDAVClient;
   vaultFolderExists: boolean;
-  saveUpdatedConfigFunc: () => Promise<any>;
+  saveUpdatedConfigFunc: SaveConfigFunc;
 
   supportApachePartial: boolean;
   supportSabrePartial: boolean;
@@ -284,7 +288,7 @@ export class FakeFsWebdav extends FakeFs {
   constructor(
     webdavConfig: WebdavConfig,
     vaultName: string,
-    saveUpdatedConfigFunc: () => Promise<any>
+    saveUpdatedConfigFunc: SaveConfigFunc
   ) {
     super();
     this.kind = "webdav";
@@ -427,8 +431,7 @@ export class FakeFsWebdav extends FakeFs {
 
   async _checkPartialSupport() {
     const compliance = await this.withRetry(
-      async () =>
-        await this.client.getDAVCompliance(`/${this.remoteBaseDir}/`)
+      async () => await this.client.getDAVCompliance(`/${this.remoteBaseDir}/`)
     );
 
     for (const c of compliance.compliance) {
@@ -566,13 +569,10 @@ export class FakeFsWebdav extends FakeFs {
     await this._init();
 
     const contents = await this.withRetry(async () => {
-      return (await this.client.getDirectoryContents(
-        `/${this.remoteBaseDir}`,
-        {
-          deep: false, // partial, no need to recursive here
-          details: false /* no need for verbose details here */,
-        }
-      )) as FileStat[];
+      return (await this.client.getDirectoryContents(`/${this.remoteBaseDir}`, {
+        deep: false, // partial, no need to recursive here
+        details: false /* no need for verbose details here */,
+      })) as FileStat[];
     });
     return contents
       .map((x) => fromWebdavItemToEntity(x, this.remoteBaseDir))
@@ -729,8 +729,10 @@ export class FakeFsWebdav extends FakeFs {
     await this.withRetry(async () => {
       await this.client.putFileContents(key, content, {
         overwrite: true,
-        onUploadProgress: (progress: any) => {
-          console.info(`Uploaded ${progress.loaded} bytes of ${progress.total}`);
+        onUploadProgress: (progress: ProgressEvent) => {
+          console.info(
+            `Uploaded ${progress.loaded} bytes of ${progress.total}`
+          );
         },
       });
     });
@@ -794,7 +796,7 @@ export class FakeFsWebdav extends FakeFs {
       headers: {
         Destination: destUrl,
       },
-    });
+    } as CreateDirectoryOptions);
     console.debug(`finish creating folder`);
 
     // upload by chunks
@@ -999,7 +1001,7 @@ export class FakeFsWebdav extends FakeFs {
         headers: {
           Destination: destUrl,
         },
-      });
+      } as CreateDirectoryOptions);
 
       let chunkIdx = 0;
       let uploadedBytes = 0;
@@ -1042,7 +1044,9 @@ export class FakeFsWebdav extends FakeFs {
       const entity = await this.stat(key);
       if (entity.sizeRaw !== totalSize) {
         this.isNextcloud = false;
-        throw new Error(`unable to upload file ${remoteKey} by chunks to nextcloud`);
+        throw new Error(
+          `unable to upload file ${remoteKey} by chunks to nextcloud`
+        );
       }
       return entity;
     }
@@ -1144,12 +1148,14 @@ export class FakeFsWebdav extends FakeFs {
         })) as unknown as Response;
       });
       if (rsp.status < 200 || rsp.status >= 300) {
-        throw new Error(
-          `WebDAV Range GET failed (${rsp.status}) for ${key}`
-        );
+        throw new Error(`WebDAV Range GET failed (${rsp.status}) for ${key}`);
       }
       const arr = new Uint8Array(await rsp.arrayBuffer());
-      if (offset === 0 && arr.byteLength === totalSize && totalSize > expectedLen) {
+      if (
+        offset === 0 &&
+        arr.byteLength === totalSize &&
+        totalSize > expectedLen
+      ) {
         // WebDAV server ignored Range and returned 200 OK with full file
         yield arr;
         return;
@@ -1191,7 +1197,9 @@ export class FakeFsWebdav extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     if (
       !(
         this.webdavConfig.address.startsWith("http://") ||

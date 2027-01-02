@@ -9,9 +9,13 @@ import {
   ContainerClient,
   newPipeline,
 } from "@azure/storage-blob";
-import type { Entity } from "../../src/baseTypes";
+import type { CheckConnectCallbackFunc, Entity } from "../../src/baseTypes";
 import { FakeFs } from "../../src/fsAll";
-import { arrayBufferToHex, getFolderLevels } from "../../src/misc";
+import {
+  arrayBufferToHex,
+  bufferToArrayBuffer,
+  getFolderLevels,
+} from "../../src/misc";
 import type { AzureBlobStorageConfig } from "./baseTypesPro";
 
 export const simpleTransRemotePrefix = (x: string) => {
@@ -85,7 +89,7 @@ const fromBlobPropsToEntity = (
 
   let hash: undefined | string = undefined;
   if (props.contentMD5 !== undefined) {
-    hash = arrayBufferToHex(props.contentMD5.buffer);
+    hash = arrayBufferToHex(bufferToArrayBuffer(props.contentMD5));
   }
 
   const entity: Entity = {
@@ -329,7 +333,9 @@ export class FakeFsAzureBlobStorage extends FakeFs {
     }
   }
 
-  async checkConnect(callbackFunc?: any): Promise<boolean> {
+  async checkConnect(
+    callbackFunc?: CheckConnectCallbackFunc
+  ): Promise<boolean> {
     // if we can walk, we can connect
     try {
       await this.walkPartial();
@@ -345,7 +351,7 @@ export class FakeFsAzureBlobStorage extends FakeFs {
     throw new Error("Method not implemented.");
   }
 
-  async revokeAuth(): Promise<any> {
+  async revokeAuth(): Promise<void> {
     throw new Error("Method not implemented.");
   }
 
