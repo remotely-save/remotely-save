@@ -1,6 +1,6 @@
 import { strict as assert } from "assert";
 import { YandexApi } from "../pro/src/yandexApi";
-import { withRetryOn429 } from "../src/misc";
+import { withRetryOn429, withRetryOnStatusCodes } from "../src/misc";
 
 const makeHttpError = (status: number, message = `HTTP ${status}`) => {
   const err = new Error(message) as Error & { status: number };
@@ -100,7 +100,7 @@ describe("HTTP 429 exponential backoff retry (withRetryOn429)", () => {
   });
 
   it("does not retry non-429 HTTP errors", async () => {
-    for (const status of [400, 401, 403, 404, 500, 503]) {
+    for (const status of [400, 401, 403, 404, 425, 500, 503]) {
       const delays: number[] = [];
       let calls = 0;
       await assert.rejects(
@@ -121,6 +121,36 @@ describe("HTTP 429 exponential backoff retry (withRetryOn429)", () => {
       assert.equal(calls, 1);
       assert.deepEqual(delays, []);
     }
+  });
+
+  it("retries both 425 and 429 when configured via withRetryOnStatusCodes", async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    const res = await withRetryOnStatusCodes(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw makeHttpError(425, "Invalid response: 425 TOO EARLY");
+        }
+        if (calls === 2) {
+          throw makeHttpError(429, "Invalid response: 429 Too Many Requests");
+        }
+        if (calls === 3) {
+          throw makeHttpError(425, "Invalid response: 425 Too Early");
+        }
+        return "post-processing-complete";
+      },
+      [425, 429],
+      5,
+      1000,
+      30000,
+      async (ms) => {
+        delays.push(ms);
+      }
+    );
+    assert.equal(res, "post-processing-complete");
+    assert.equal(calls, 4);
+    assert.deepEqual(delays, [1000, 2000, 4000]);
   });
 
   it("safely rethrows null or primitive rejections without TypeError", async () => {

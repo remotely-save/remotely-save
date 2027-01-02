@@ -32,9 +32,35 @@ import {
   bufferToArrayBuffer,
   delay,
   splitFileSizeToChunkRanges,
-  withRetryOn429,
+  withRetryOnStatusCodes,
 } from "./misc";
 import { chooseWebdavAddress } from "./webdavFallback";
+
+export const WEBDAV_RETRYABLE_STATUS_CODES = [425, 429] as const;
+
+const EXTRA_HTTP_REASON_PHRASES: Record<number, string> = {
+  208: "Already Reported",
+  226: "IM Used",
+  425: "Too Early",
+  508: "Loop Detected",
+};
+
+/**
+ * Safely resolve an HTTP reason phrase without throwing on status codes
+ * omitted from `http-status-codes` (such as RFC 8470 `425 Too Early` returned
+ * by ownCloud Infinite Scale / OpenCloud during async post-processing, or
+ * reverse-proxy codes like `520`/`522`/`524`).
+ */
+export function safeGetReasonPhrase(status: number): string {
+  if (Object.prototype.hasOwnProperty.call(EXTRA_HTTP_REASON_PHRASES, status)) {
+    return EXTRA_HTTP_REASON_PHRASES[status];
+  }
+  try {
+    return getReasonPhrase(status);
+  } catch {
+    return "";
+  }
+}
 
 /**
  * https://stackoverflow.com/questions/32850898/how-to-check-if-a-string-has-any-non-iso-8859-1-characters-with-javascript
@@ -138,7 +164,7 @@ if (VALID_REQURL) {
       }
 
       let r2: Response | undefined = undefined;
-      const statusText = getReasonPhrase(r.status);
+      const statusText = safeGetReasonPhrase(r.status);
       // console.debug(`statusText: ${statusText}`);
       if ([101, 103, 204, 205, 304].includes(r.status)) {
         // A null body status is a status that is 101, 103, 204, 205, or 304.
@@ -305,13 +331,21 @@ export class FakeFsWebdav extends FakeFs {
   }
 
   private initialization?: Promise<void>;
+  retrySleep?: (ms: number) => Promise<void>;
 
   private async withRetry<T>(
     fn: () => Promise<T>,
     retries = 5,
     initialDelay = 1000
   ): Promise<T> {
-    return await withRetryOn429(fn, retries, initialDelay, 30000);
+    return await withRetryOnStatusCodes(
+      fn,
+      WEBDAV_RETRYABLE_STATUS_CODES,
+      retries,
+      initialDelay,
+      30000,
+      this.retrySleep
+    );
   }
 
   async _init() {
@@ -791,12 +825,14 @@ export class FakeFsWebdav extends FakeFs {
     });
 
     // create folder
-    await clientForUpload.createDirectory(tmpFolderName, {
-      method: "MKCOL",
-      headers: {
-        Destination: destUrl,
-      },
-    } as CreateDirectoryOptions);
+    await this.withRetry(async () => {
+      await clientForUpload.createDirectory(tmpFolderName, {
+        method: "MKCOL",
+        headers: {
+          Destination: destUrl,
+        },
+      } as CreateDirectoryOptions);
+    });
     console.debug(`finish creating folder`);
 
     // upload by chunks
@@ -814,28 +850,32 @@ export class FakeFsWebdav extends FakeFs {
           i + 1
         } to ${tmpFileNameWithFolder} with startInclusive=${start}, endInclusive=${end}`
       );
-      await clientForUpload.putFileContents(
-        tmpFileNameWithFolder,
-        content.slice(start, end + 1),
-        {
-          headers: {
-            Destination: destUrl,
-            "OC-Total-Length": `${content.byteLength}`,
-          },
-        }
-      );
+      await this.withRetry(async () => {
+        await clientForUpload.putFileContents(
+          tmpFileNameWithFolder,
+          content.slice(start, end + 1),
+          {
+            headers: {
+              Destination: destUrl,
+              "OC-Total-Length": `${content.byteLength}`,
+            },
+          }
+        );
+      });
     }
     console.debug(`finish upload all chunks`);
 
     // move to assemble
     const fakeFileToMoveUrl = `${tmpFolderName}/.file`;
     console.debug(`fakeFileToMoveUrl=${fakeFileToMoveUrl}`);
-    await clientForUpload.customRequest(fakeFileToMoveUrl, {
-      method: "MOVE",
-      headers: {
-        Destination: destUrl,
-        "OC-Total-Length": `${content.byteLength}`,
-      },
+    await this.withRetry(async () => {
+      await clientForUpload.customRequest(fakeFileToMoveUrl, {
+        method: "MOVE",
+        headers: {
+          Destination: destUrl,
+          "OC-Total-Length": `${content.byteLength}`,
+        },
+      });
     });
     console.debug(`finish moving file`);
     // TODO: setting X-OC-Mtime
@@ -882,12 +922,14 @@ export class FakeFsWebdav extends FakeFs {
     // TODO: parallel
     for (let i = 0; i < chunkRanges.length; ++i) {
       const { start, end } = chunkRanges[i];
-      await this.client.partialUpdateFileContents(
-        key,
-        start,
-        end,
-        content.slice(start, end + 1)
-      );
+      await this.withRetry(async () => {
+        await this.client.partialUpdateFileContents(
+          key,
+          start,
+          end,
+          content.slice(start, end + 1)
+        );
+      });
     }
 
     // lastly return
@@ -996,12 +1038,14 @@ export class FakeFsWebdav extends FakeFs {
             : AuthType.Password,
       });
 
-      await clientForUpload.createDirectory(tmpFolderName, {
-        method: "MKCOL",
-        headers: {
-          Destination: destUrl,
-        },
-      } as CreateDirectoryOptions);
+      await this.withRetry(async () => {
+        await clientForUpload.createDirectory(tmpFolderName, {
+          method: "MKCOL",
+          headers: {
+            Destination: destUrl,
+          },
+        } as CreateDirectoryOptions);
+      });
 
       let chunkIdx = 0;
       let uploadedBytes = 0;
@@ -1014,16 +1058,18 @@ export class FakeFsWebdav extends FakeFs {
         }
         chunkIdx += 1;
         const tmpFileName = `${chunkIdx}`.padStart(5, "0");
-        await clientForUpload.putFileContents(
-          `${tmpFolderName}/${tmpFileName}`,
-          bufferToArrayBuffer(chunkBuf),
-          {
-            headers: {
-              Destination: destUrl,
-              "OC-Total-Length": `${totalSize}`,
-            },
-          }
-        );
+        await this.withRetry(async () => {
+          await clientForUpload.putFileContents(
+            `${tmpFolderName}/${tmpFileName}`,
+            bufferToArrayBuffer(chunkBuf),
+            {
+              headers: {
+                Destination: destUrl,
+                "OC-Total-Length": `${totalSize}`,
+              },
+            }
+          );
+        });
         uploadedBytes += chunkBuf.byteLength;
       }
 
@@ -1033,12 +1079,14 @@ export class FakeFsWebdav extends FakeFs {
         );
       }
 
-      await clientForUpload.customRequest(`${tmpFolderName}/.file`, {
-        method: "MOVE",
-        headers: {
-          Destination: destUrl,
-          "OC-Total-Length": `${totalSize}`,
-        },
+      await this.withRetry(async () => {
+        await clientForUpload.customRequest(`${tmpFolderName}/.file`, {
+          method: "MOVE",
+          headers: {
+            Destination: destUrl,
+            "OC-Total-Length": `${totalSize}`,
+          },
+        });
       });
 
       const entity = await this.stat(key);
@@ -1067,12 +1115,14 @@ export class FakeFsWebdav extends FakeFs {
         if (chunkBuf.byteLength === 0) {
           continue;
         }
-        await this.client.partialUpdateFileContents(
-          remoteKey,
-          offset,
-          offset + chunkBuf.byteLength - 1,
-          bufferToArrayBuffer(chunkBuf)
-        );
+        await this.withRetry(async () => {
+          await this.client.partialUpdateFileContents(
+            remoteKey,
+            offset,
+            offset + chunkBuf.byteLength - 1,
+            bufferToArrayBuffer(chunkBuf)
+          );
+        });
         offset += chunkBuf.byteLength;
       }
       if (offset !== totalSize) {

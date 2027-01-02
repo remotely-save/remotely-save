@@ -924,8 +924,9 @@ export const checkValidName = (x: string) => {
   };
 };
 
-export async function withRetryOn429<T>(
+export async function withRetryOnStatusCodes<T>(
   fn: () => Promise<T>,
+  retryableStatuses: readonly number[],
   retries = 5,
   initialDelayMs = 1000,
   maxDelayMs = 30000,
@@ -943,8 +944,14 @@ export async function withRetryOn429<T>(
         error !== null
           ? (error as { status?: unknown }).status
           : undefined;
-      if (status === 429 && remaining > 0) {
-        console.warn(`Rate limit exceeded, retrying in ${attemptDelay}ms...`);
+      if (
+        typeof status === "number" &&
+        retryableStatuses.includes(status) &&
+        remaining > 0
+      ) {
+        console.warn(
+          `Transient HTTP ${status} encountered, retrying in ${attemptDelay}ms...`
+        );
         await sleep(attemptDelay);
         remaining -= 1;
         attemptDelay = Math.min(attemptDelay * 2, maxDelayMs);
@@ -953,4 +960,22 @@ export async function withRetryOn429<T>(
       throw error;
     }
   }
+}
+
+export async function withRetryOn429<T>(
+  fn: () => Promise<T>,
+  retries = 5,
+  initialDelayMs = 1000,
+  maxDelayMs = 30000,
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms))
+): Promise<T> {
+  return await withRetryOnStatusCodes(
+    fn,
+    [429],
+    retries,
+    initialDelayMs,
+    maxDelayMs,
+    sleep
+  );
 }
