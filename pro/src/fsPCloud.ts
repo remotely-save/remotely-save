@@ -21,14 +21,7 @@ declare global {
   var locationid: number | undefined;
 }
 
-export const DEFAULT_PCLOUD_CONFIG: PCloudConfig = {
-  accessToken: "",
-  hostname: "eapi.pcloud.com",
-  locationid: 2,
-  credentialsShouldBeDeletedAtTimeMs: 0,
-  emptyFile: "skip",
-  kind: "pcloud",
-};
+export { DEFAULT_PCLOUD_CONFIG } from "./baseTypesPro";
 
 export interface AuthAllowFirstRes {
   code: string;

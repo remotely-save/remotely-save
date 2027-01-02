@@ -21,18 +21,7 @@ import type { components } from "./koofrApi";
 type FilesListRecursiveItem = components["schemas"]["FilesListRecursiveItem"];
 type FilesFile = components["schemas"]["FilesFile"];
 
-export const DEFAULT_KOOFR_CONFIG: KoofrConfig = {
-  accessToken: "",
-  accessTokenExpiresInMs: 0,
-  accessTokenExpiresAtTimeMs: 0,
-  refreshToken: "",
-  remoteBaseDir: "",
-  credentialsShouldBeDeletedAtTimeMs: 0,
-  scope: "",
-  api: "https://app.koofr.net",
-  mountID: "",
-  kind: "koofr",
-};
+export { DEFAULT_KOOFR_CONFIG } from "./baseTypesPro";
 
 /**
  * https://app.koofr.net/developers

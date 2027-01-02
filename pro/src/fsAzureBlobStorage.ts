@@ -35,14 +35,7 @@ export const simpleTransRemotePrefix = (x: string) => {
   return y;
 };
 
-export const DEFAULT_AZUREBLOBSTORAGE_CONFIG: AzureBlobStorageConfig = {
-  containerSasUrl: "",
-  containerName: "",
-  remotePrefix: "",
-  generateFolderObject: false,
-  partsConcurrency: 5,
-  kind: "azureblobstorage",
-};
+export { DEFAULT_AZUREBLOBSTORAGE_CONFIG } from "./baseTypesPro";
 
 const getNormPath = (fileOrFolderPath: string, remotePrefix: string) => {
   if (remotePrefix.startsWith("/") || !remotePrefix.endsWith("/")) {

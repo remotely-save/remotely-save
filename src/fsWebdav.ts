@@ -192,15 +192,7 @@ if (VALID_REQURL) {
   );
 }
 
-export const DEFAULT_WEBDAV_CONFIG = {
-  address: "",
-  username: "",
-  password: "",
-  authType: "basic",
-  manualRecursive: true,
-  depth: "manual_1",
-  remoteBaseDir: "",
-} as WebdavConfig;
+export { DEFAULT_WEBDAV_CONFIG } from "./baseTypes";
 
 const getWebdavPath = (fileOrFolderPath: string, remoteBaseDir: string) => {
   let key = fileOrFolderPath;

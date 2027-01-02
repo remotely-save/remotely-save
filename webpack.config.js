@@ -104,6 +104,7 @@ module.exports = {
     alias: {
       "@aws-sdk/signature-v4-crt": false,
       "@aws-sdk/signature-v4a": false,
+      "apache-arrow": false,
       electron: false,
     },
     fallback: {

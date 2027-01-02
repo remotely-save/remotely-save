@@ -29,11 +29,12 @@ const browserNodePolyfillPlugin = {
       "vm",
       "@aws-sdk/signature-v4-crt",
       "@aws-sdk/signature-v4a",
+      "apache-arrow",
     ]);
     build.onResolve(
       {
         filter:
-          /^(?:node:)?(?:buffer|crypto|path|process(?:\/browser)?|stream|url|util|electron|fs|tls|net|http|https|vm)$|^@aws-sdk\/signature-v4(?:-crt|a)$/,
+          /^(?:node:)?(?:buffer|crypto|path|process(?:\/browser)?|stream|url|util|electron|fs|tls|net|http|https|vm)$|^@aws-sdk\/signature-v4(?:-crt|a)$|^apache-arrow$/,
       },
       (args) => {
         const clean = args.path.replace(/^node:/, "");

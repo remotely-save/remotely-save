@@ -33,19 +33,7 @@ import {
 const SCOPES = ["User.Read", "Files.ReadWrite", "offline_access"]; // not using Files.ReadWrite.All
 const REDIRECT_URI = `obsidian://${COMMAND_CALLBACK_ONEDRIVEFULL}`; // diff from Onedrive (App Folder)
 
-export const DEFAULT_ONEDRIVEFULL_CONFIG: OnedriveFullConfig = {
-  accessToken: "",
-  clientID: ONEDRIVE_CLIENT_ID ?? "",
-  authority: ONEDRIVE_AUTHORITY ?? "",
-  refreshToken: "",
-  accessTokenExpiresInSeconds: 0,
-  accessTokenExpiresAtTime: 0,
-  deltaLink: "",
-  username: "",
-  credentialsShouldBeDeletedAtTime: 0,
-  emptyFile: "skip",
-  kind: "onedrivefull",
-};
+export { DEFAULT_ONEDRIVEFULL_CONFIG } from "./baseTypesPro";
 
 ////////////////////////////////////////////////////////////////////////////////
 // Onedrive authorization using PKCE

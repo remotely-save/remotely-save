@@ -4,12 +4,14 @@ import cloneDeep from "lodash/cloneDeep";
 import debounce from "lodash/debounce";
 import { FileText, RefreshCcw, RotateCcw, createElement } from "lucide";
 import {
+  type App,
   Events,
   FileSystemAdapter,
   type Modal,
   Notice,
   Platform,
   Plugin,
+  PluginSettingTab,
   type Setting,
   TFolder,
   addIcon,
@@ -30,39 +32,18 @@ import {
   COMMAND_CALLBACK_PCLOUD,
   COMMAND_CALLBACK_PRO,
   COMMAND_CALLBACK_YANDEXDISK,
-} from "../pro/src/baseTypesPro";
-import { DEFAULT_AZUREBLOBSTORAGE_CONFIG } from "../pro/src/fsAzureBlobStorage";
-import {
+  DEFAULT_AZUREBLOBSTORAGE_CONFIG,
   DEFAULT_BOX_CONFIG,
-  FakeFsBox,
-  sendAuthReq as sendAuthReqBox,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplaceBox,
-} from "../pro/src/fsBox";
-import { DEFAULT_GOOGLEDRIVE_CONFIG } from "../pro/src/fsGoogleDrive";
-import {
+  DEFAULT_GOOGLEDRIVE_CONFIG,
   DEFAULT_KOOFR_CONFIG,
-  sendAuthReq as sendAuthReqKoofr,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplaceKoofr,
-} from "../pro/src/fsKoofr";
-import {
-  type AccessCodeResponseSuccessfulType as AccessCodeResponseSuccessfulTypeOnedriveFull,
   DEFAULT_ONEDRIVEFULL_CONFIG,
-  sendAuthReq as sendAuthReqOnedriveFull,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplaceOnedriveFull,
-} from "../pro/src/fsOnedriveFull";
-import {
-  type AuthAllowFirstRes as AuthAllowFirstResPCloud,
   DEFAULT_PCLOUD_CONFIG,
-  generateAuthUrl as generateAuthUrlPCloud,
-  sendAuthReq as sendAuthReqPCloud,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplacePCloud,
-} from "../pro/src/fsPCloud";
-import {
   DEFAULT_YANDEXDISK_CONFIG,
-  sendAuthReq as sendAuthReqYandexDisk,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplaceYandexDisk,
-} from "../pro/src/fsYandexDisk";
-import { syncer } from "../pro/src/sync";
+} from "../pro/src/baseTypesPro";
+import type {
+  AccessCodeResponseSuccessfulType as AccessCodeResponseSuccessfulTypeOnedriveFull,
+} from "../pro/src/fsOnedriveFull";
+import type { AuthAllowFirstRes as AuthAllowFirstResPCloud } from "../pro/src/fsPCloud";
 import type {
   RemotelySavePluginSettings,
   SyncTriggerSourceType,
@@ -72,30 +53,18 @@ import {
   COMMAND_CALLBACK_DROPBOX,
   COMMAND_CALLBACK_ONEDRIVE,
   COMMAND_URI,
+  DEFAULT_DROPBOX_CONFIG,
+  DEFAULT_ONEDRIVE_CONFIG,
+  DEFAULT_S3_CONFIG,
+  DEFAULT_WEBDAV_CONFIG,
+  DEFAULT_WEBDIS_CONFIG,
 } from "./baseTypes";
 import { API_VER_ENSURE_REQURL_OK } from "./baseTypesObs";
 import { messyConfigToNormal, normalConfigToMessy } from "./configPersist";
-import { exportVaultSyncPlansToFiles } from "./debugMode";
-import {
-  DEFAULT_DROPBOX_CONFIG,
-  sendAuthReq as sendAuthReqDropbox,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplaceDropbox,
-} from "./fsDropbox";
-import { FakeFsEncrypt } from "./fsEncrypt";
 import { getClient } from "./fsGetter";
-import { FakeFsLocal } from "./fsLocal";
-import {
-  type AccessCodeResponseSuccessfulType as AccessCodeResponseSuccessfulTypeOnedrive,
-  DEFAULT_ONEDRIVE_CONFIG,
-  sendAuthReq as sendAuthReqOnedrive,
-  setConfigBySuccessfullAuthInplace as setConfigBySuccessfullAuthInplaceOnedrive,
-} from "./fsOnedrive";
-import { DEFAULT_S3_CONFIG } from "./fsS3";
-import { DEFAULT_WEBDAV_CONFIG } from "./fsWebdav";
-import { DEFAULT_WEBDIS_CONFIG } from "./fsWebdis";
+import type { AccessCodeResponseSuccessfulType as AccessCodeResponseSuccessfulTypeOnedrive } from "./fsOnedrive";
 import { I18n } from "./i18n";
 import type { LangTypeAndAuto, TransFunc } from "./i18n";
-import { importQrCodeUri } from "./importExport";
 import {
   type InternalDBs,
   clearAllLoggerOutputRecords,
@@ -109,8 +78,46 @@ import {
 } from "./localdb";
 import { changeMobileStatusBar } from "./misc";
 import { DEFAULT_PROFILER_CONFIG, Profiler } from "./profiler";
-import { RemotelySaveSettingTab } from "./settings";
 import { SyncAlgoV3Modal } from "./syncAlgoV3Notice";
+
+declare const require: (id: string) => unknown;
+
+export const isPersistedSettingsUnchanged = (
+  rawLoadedData: unknown,
+  nextPersistedData: unknown
+): boolean => {
+  if (rawLoadedData === null || rawLoadedData === undefined) {
+    return false;
+  }
+  try {
+    return JSON.stringify(rawLoadedData) === JSON.stringify(nextPersistedData);
+  } catch {
+    return false;
+  }
+};
+
+class LazyRemotelySaveSettingTab extends PluginSettingTab {
+  readonly plugin: RemotelySavePlugin;
+
+  constructor(app: App, plugin: RemotelySavePlugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display(): void {
+    const { renderRemotelySaveSettingTab } =
+      require("./settings") as typeof import("./settings");
+    renderRemotelySaveSettingTab.call(this);
+  }
+
+  hide(): void {
+    const { containerEl } = this;
+    containerEl.classList?.remove("remotely-save-settings-container");
+    containerEl.style?.removeProperty("overflow-wrap");
+    containerEl.empty();
+    super.hide();
+  }
+}
 
 export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: DEFAULT_S3_CONFIG,
@@ -261,6 +268,11 @@ export default class RemotelySavePlugin extends Plugin {
   appContainerObserver?: MutationObserver;
 
   async syncRun(triggerSource: SyncTriggerSourceType = "manual") {
+    const { FakeFsLocal } = require("./fsLocal") as typeof import("./fsLocal");
+    const { FakeFsEncrypt } =
+      require("./fsEncrypt") as typeof import("./fsEncrypt");
+    const { syncer } =
+      require("../pro/src/sync") as typeof import("../pro/src/sync");
     let profiler: Profiler | undefined = undefined;
     if (this.settings.profiler?.enable ?? false) {
       profiler = new Profiler(
@@ -620,6 +632,8 @@ export default class RemotelySavePlugin extends Plugin {
 
     this.registerObsidianProtocolHandler(COMMAND_URI, async (inputParams) => {
       // console.debug(inputParams);
+      const { importQrCodeUri } =
+        require("./importExport") as typeof import("./importExport");
       const parsed = importQrCodeUri(inputParams, this.app.vault.getName());
       if (parsed.status === "error") {
         new Notice(parsed.message);
@@ -670,6 +684,11 @@ export default class RemotelySavePlugin extends Plugin {
             return;
           }
 
+          const {
+            sendAuthReq: sendAuthReqDropbox,
+            setConfigBySuccessfullAuthInplace:
+              setConfigBySuccessfullAuthInplaceDropbox,
+          } = require("./fsDropbox") as typeof import("./fsDropbox");
           const authRes = await sendAuthReqDropbox(
             this.settings.dropbox.clientID,
             this.oauth2Info.verifier,
@@ -755,6 +774,11 @@ export default class RemotelySavePlugin extends Plugin {
               });
           }
 
+          const {
+            sendAuthReq: sendAuthReqOnedrive,
+            setConfigBySuccessfullAuthInplace:
+              setConfigBySuccessfullAuthInplaceOnedrive,
+          } = require("./fsOnedrive") as typeof import("./fsOnedrive");
           const rsp = await sendAuthReqOnedrive(
             this.settings.onedrive.clientID,
             this.settings.onedrive.authority,
@@ -842,6 +866,12 @@ export default class RemotelySavePlugin extends Plugin {
               });
           }
 
+          const {
+            sendAuthReq: sendAuthReqOnedriveFull,
+            setConfigBySuccessfullAuthInplace:
+              setConfigBySuccessfullAuthInplaceOnedriveFull,
+          } =
+            require("../pro/src/fsOnedriveFull") as typeof import("../pro/src/fsOnedriveFull");
           const rsp = await sendAuthReqOnedriveFull(
             this.settings.onedrivefull.clientID,
             this.settings.onedrivefull.authority,
@@ -998,6 +1028,11 @@ export default class RemotelySavePlugin extends Plugin {
         }
 
         console.debug(inputParams);
+        const {
+          sendAuthReq: sendAuthReqBox,
+          setConfigBySuccessfullAuthInplace:
+            setConfigBySuccessfullAuthInplaceBox,
+        } = require("../pro/src/fsBox") as typeof import("../pro/src/fsBox");
         const authRes = await sendAuthReqBox(
           inputParams.code,
           async (e: unknown) => {
@@ -1054,6 +1089,12 @@ export default class RemotelySavePlugin extends Plugin {
         }
 
         console.debug(inputParams);
+        const {
+          sendAuthReq: sendAuthReqPCloud,
+          setConfigBySuccessfullAuthInplace:
+            setConfigBySuccessfullAuthInplacePCloud,
+        } =
+          require("../pro/src/fsPCloud") as typeof import("../pro/src/fsPCloud");
         const authRes = await sendAuthReqPCloud(
           inputParams.hostname,
           inputParams.code,
@@ -1112,6 +1153,12 @@ export default class RemotelySavePlugin extends Plugin {
         }
 
         console.debug(inputParams);
+        const {
+          sendAuthReq: sendAuthReqYandexDisk,
+          setConfigBySuccessfullAuthInplace:
+            setConfigBySuccessfullAuthInplaceYandexDisk,
+        } =
+          require("../pro/src/fsYandexDisk") as typeof import("../pro/src/fsYandexDisk");
         const authRes = await sendAuthReqYandexDisk(
           inputParams.code,
           async (e: unknown) => {
@@ -1168,6 +1215,12 @@ export default class RemotelySavePlugin extends Plugin {
         }
 
         console.debug(inputParams);
+        const {
+          sendAuthReq: sendAuthReqKoofr,
+          setConfigBySuccessfullAuthInplace:
+            setConfigBySuccessfullAuthInplaceKoofr,
+        } =
+          require("../pro/src/fsKoofr") as typeof import("../pro/src/fsKoofr");
         const authRes = await sendAuthReqKoofr(
           this.settings.koofr.api,
           inputParams.code,
@@ -1288,6 +1341,8 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_1_only_change"),
       icon: iconNameLogs,
       callback: async () => {
+        const { exportVaultSyncPlansToFiles } =
+          require("./debugMode") as typeof import("./debugMode");
         await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
@@ -1304,6 +1359,8 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_1"),
       icon: iconNameLogs,
       callback: async () => {
+        const { exportVaultSyncPlansToFiles } =
+          require("./debugMode") as typeof import("./debugMode");
         await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
@@ -1320,6 +1377,8 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_5"),
       icon: iconNameLogs,
       callback: async () => {
+        const { exportVaultSyncPlansToFiles } =
+          require("./debugMode") as typeof import("./debugMode");
         await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
@@ -1336,6 +1395,8 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_all"),
       icon: iconNameLogs,
       callback: async () => {
+        const { exportVaultSyncPlansToFiles } =
+          require("./debugMode") as typeof import("./debugMode");
         await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
@@ -1347,7 +1408,7 @@ export default class RemotelySavePlugin extends Plugin {
       },
     });
 
-    this.addSettingTab(new RemotelySaveSettingTab(this.app, this));
+    this.addSettingTab(new LazyRemotelySaveSettingTab(this.app, this));
 
     // this.registerDomEvent(document, "click", (evt: MouseEvent) => {
     //   console.info("click", evt);
@@ -1393,10 +1454,11 @@ export default class RemotelySavePlugin extends Plugin {
   }
 
   async loadSettings() {
+    const rawLoadedData = await this.loadData();
     this.settings = Object.assign(
       {},
       cloneDeep(DEFAULT_SETTINGS),
-      messyConfigToNormal(await this.loadData())
+      messyConfigToNormal(rawLoadedData)
     );
 
     if (this.settings.syncBookmarks === undefined) {
@@ -1570,7 +1632,12 @@ export default class RemotelySavePlugin extends Plugin {
       this.settings.azureblobstorage = DEFAULT_AZUREBLOBSTORAGE_CONFIG;
     }
 
-    await this.saveSettings();
+    const nextPersistedData = this.settings.obfuscateSettingFile
+      ? normalConfigToMessy(this.settings)
+      : this.settings;
+    if (!isPersistedSettingsUnchanged(rawLoadedData, nextPersistedData)) {
+      await this.saveData(nextPersistedData);
+    }
   }
 
   async saveSettings() {
@@ -1989,6 +2056,8 @@ export default class RemotelySavePlugin extends Plugin {
               .setTitle(t("menu_check_file_stat"))
               .setIcon("file-cog")
               .onClick(async () => {
+                const { FakeFsLocal } =
+                  require("./fsLocal") as typeof import("./fsLocal");
                 const filePath = file.path;
                 const fsLocal = new FakeFsLocal(
                   this.app.vault,

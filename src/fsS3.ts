@@ -220,21 +220,7 @@ export const simpleTransRemotePrefix = (x: string) => {
   return y;
 };
 
-export const DEFAULT_S3_CONFIG: S3Config = {
-  s3Endpoint: "",
-  s3Region: "",
-  s3AccessKeyID: "",
-  s3SecretAccessKey: "",
-  s3SessionToken: "",
-  s3BucketName: "",
-  bypassCorsLocally: true,
-  partsConcurrency: 20,
-  forcePathStyle: false,
-  remotePrefix: "",
-  useAccurateMTime: false, // it causes money, disable by default
-  reverseProxyNoSignUrl: "",
-  generateFolderObject: false, // new version, by default not generate folders
-};
+export { DEFAULT_S3_CONFIG } from "./baseTypes";
 
 /**
  * The Body of resp of aws GetObject has mix types

@@ -31,19 +31,7 @@ import { bufferToArrayBuffer } from "./misc";
 const SCOPES = ["User.Read", "Files.ReadWrite.AppFolder", "offline_access"];
 const REDIRECT_URI = `obsidian://${COMMAND_CALLBACK_ONEDRIVE}`;
 
-export const DEFAULT_ONEDRIVE_CONFIG: OnedriveConfig = {
-  accessToken: "",
-  clientID: ONEDRIVE_CLIENT_ID ?? "",
-  authority: ONEDRIVE_AUTHORITY ?? "",
-  refreshToken: "",
-  accessTokenExpiresInSeconds: 0,
-  accessTokenExpiresAtTime: 0,
-  deltaLink: "",
-  username: "",
-  credentialsShouldBeDeletedAtTime: 0,
-  emptyFile: "skip",
-  kind: "onedrive",
-};
+export { DEFAULT_ONEDRIVE_CONFIG } from "./baseTypes";
 
 ////////////////////////////////////////////////////////////////////////////////
 // Onedrive authorization using PKCE

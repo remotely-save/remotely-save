@@ -4,7 +4,7 @@ import type { Vault } from "obsidian";
 
 import emojiRegex from "emoji-regex";
 import { base32 } from "rfc4648";
-import XRegExp from "xregexp";
+import { getXRegExp } from "./lazyXRegExp";
 
 declare global {
   interface Window {
@@ -162,14 +162,20 @@ export const base64ToBase64url = (a: string, pad = false) => {
  * so we need to write the regrex in a form that \p{C} minus \p{Cs}
  * @param a
  */
+let cachedInvalidTextRegex: RegExp | undefined;
+
 export const isVaildText = (a: string) => {
   if (a === undefined) {
     return false;
   }
+  if (cachedInvalidTextRegex === undefined) {
+    cachedInvalidTextRegex = getXRegExp()(
+      "\\p{Cc}|\\p{Cf}|\\p{Co}|\\p{Cn}|\\p{Zl}|\\p{Zp}",
+      "A"
+    );
+  }
   // If the regex matches, the string is invalid.
-  return !XRegExp("\\p{Cc}|\\p{Cf}|\\p{Co}|\\p{Cn}|\\p{Zl}|\\p{Zp}", "A").test(
-    a
-  );
+  return !cachedInvalidTextRegex.test(a);
 };
 
 /**

@@ -25,14 +25,7 @@ const MAX_RETRIES = 5;
 const INITIAL_RETRY_DELAY = 1000; // 1 second
 const MAX_RETRY_DELAY = 30000; // 30 seconds
 
-export const DEFAULT_YANDEXDISK_CONFIG: YandexDiskConfig = {
-  accessToken: "",
-  accessTokenExpiresInMs: 0,
-  accessTokenExpiresAtTimeMs: 0,
-  refreshToken: "",
-  scope: "",
-  kind: "yandexdisk",
-};
+export { DEFAULT_YANDEXDISK_CONFIG } from "./baseTypesPro";
 
 /**
  * https://yandex.com/dev/id/doc/en/codes/code-url#code

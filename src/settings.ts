@@ -853,6 +853,21 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
   }
 
   display(): void {
+    renderRemotelySaveSettingTab.call(this);
+  }
+
+  hide() {
+    const { containerEl } = this;
+    containerEl.classList?.remove("remotely-save-settings-container");
+    containerEl.style?.removeProperty("overflow-wrap");
+    containerEl.empty();
+    super.hide();
+  }
+}
+
+export function renderRemotelySaveSettingTab(
+  this: PluginSettingTab & { readonly plugin: RemotelySavePlugin }
+): void {
     const { containerEl } = this;
     containerEl.classList?.add("remotely-save-settings-container");
     containerEl.style.setProperty("overflow-wrap", "break-word");
@@ -3099,13 +3114,4 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
           this.plugin.unload();
         });
       });
-  }
-
-  hide() {
-    const { containerEl } = this;
-    containerEl.classList?.remove("remotely-save-settings-container");
-    containerEl.style?.removeProperty("overflow-wrap");
-    containerEl.empty();
-    super.hide();
-  }
 }

@@ -1,7 +1,7 @@
 // biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
 import AggregateError from "aggregate-error";
 import PQueue from "p-queue";
-import XRegExp from "xregexp";
+import { getXRegExp } from "../../src/lazyXRegExp";
 import type {
   ConflictActionType,
   DecisionTypeForMixedEntity,
@@ -174,7 +174,7 @@ export const checkIsSkipItemOrNotByName = (
       }
       enableAllowMode = true; // we really want to check the allow list
 
-      if (XRegExp(r, "A").test(key)) {
+      if (getXRegExp()(r, "A").test(key)) {
         isExplictlyAllowed = true;
       }
     }
@@ -196,7 +196,7 @@ export const checkIsSkipItemOrNotByName = (
         // ignore empty lines
         continue;
       }
-      if (XRegExp(r, "A").test(key)) {
+      if (getXRegExp()(r, "A").test(key)) {
         if (finalIsIgnored === undefined) {
           isExplictlyIgnored = true;
           finalIsIgnored = true;

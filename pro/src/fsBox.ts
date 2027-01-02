@@ -19,7 +19,10 @@ import {
 } from "./baseTypesPro";
 
 import { BoxDeveloperTokenAuth } from "box-typescript-sdk-gen/lib/box/developerTokenAuth.generated";
-import { BoxClient } from "box-typescript-sdk-gen/lib/client.generated";
+import { FilesManager } from "box-typescript-sdk-gen/lib/managers/files.generated";
+import { FoldersManager } from "box-typescript-sdk-gen/lib/managers/folders.generated";
+import { BaseUrls } from "box-typescript-sdk-gen/lib/networking/baseUrls.generated";
+import { NetworkSession } from "box-typescript-sdk-gen/lib/networking/network.generated";
 import type { FileFull } from "box-typescript-sdk-gen/lib/schemas/fileFull.generated";
 import type { FileFullOrFolderMiniOrWebLink } from "box-typescript-sdk-gen/lib/schemas/fileFullOrFolderMiniOrWebLink.generated";
 import type { FolderFull } from "box-typescript-sdk-gen/lib/schemas/folderFull.generated";
@@ -33,14 +36,18 @@ import {
   unixTimeToStr,
 } from "../../src/misc";
 
-export const DEFAULT_BOX_CONFIG: BoxConfig = {
-  accessToken: "",
-  refreshToken: "",
-  accessTokenExpiresInMs: 0,
-  accessTokenExpiresAtTimeMs: 0,
-  credentialsShouldBeDeletedAtTimeMs: 0, // 60 days https://developer.box.com/guides/authentication/tokens/refresh/
-  kind: "box",
+const createBoxClient = (access: string) => {
+  const auth = new BoxDeveloperTokenAuth({ token: access });
+  const networkSession = new NetworkSession({
+    baseUrls: new BaseUrls({}),
+  });
+  return {
+    folders: new FoldersManager({ auth, networkSession }),
+    files: new FilesManager({ auth, networkSession }),
+  };
 };
+
+export { DEFAULT_BOX_CONFIG } from "./baseTypesPro";
 
 export const generateAuthUrl = () => {
   const config = new OAuthConfig({
@@ -346,8 +353,7 @@ export class FakeFsBox extends FakeFs {
     if (this.vaultFolderExists) {
       // pass
     } else {
-      const auth = new BoxDeveloperTokenAuth({ token: access });
-      const client = new BoxClient({ auth });
+      const client = createBoxClient(access);
 
       // find
       let itemsInRoot: Items | undefined = undefined;
@@ -503,8 +509,7 @@ export class FakeFsBox extends FakeFs {
     // );
     const filesOneLevel: BoxEntity[] = [];
     const access = await this._getAccessToken();
-    const auth = new BoxDeveloperTokenAuth({ token: access });
-    const client = new BoxClient({ auth });
+    const client = createBoxClient(access);
 
     if (parentID === undefined || parentID === "" || parentID === "root") {
       // we should never start from root
@@ -571,8 +576,7 @@ export class FakeFsBox extends FakeFs {
     }
 
     const access = await this._getAccessToken();
-    const auth = new BoxDeveloperTokenAuth({ token: access });
-    const client = new BoxClient({ auth });
+    const client = createBoxClient(access);
 
     let f: FileFull | FolderFull | undefined;
     if (cachedEntity.isFolder) {
@@ -633,8 +637,7 @@ export class FakeFsBox extends FakeFs {
     folderItselfWithoutSlash = folderItselfWithoutSlash.split("/").pop()!;
 
     const access = await this._getAccessToken();
-    const auth = new BoxDeveloperTokenAuth({ token: access });
-    const client = new BoxClient({ auth });
+    const client = createBoxClient(access);
     const f = await client.folders.createFolder({
       name: folderItselfWithoutSlash,
       parent: { id: parentID },
@@ -901,8 +904,7 @@ export class FakeFsBox extends FakeFs {
     }
 
     const access = await this._getAccessToken();
-    const auth = new BoxDeveloperTokenAuth({ token: access });
-    const client = new BoxClient({ auth });
+    const client = createBoxClient(access);
 
     if (cachedEntity.isFolder) {
       await client.folders.deleteFolderById(fileID, {

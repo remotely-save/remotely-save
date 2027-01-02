@@ -2,7 +2,7 @@
 // https://developers.google.com/identity/protocols/oauth2/javascript-implicit-flow
 // https://developers.google.com/identity/protocols/oauth2/web-server
 
-import { entries } from "lodash";
+import entries from "lodash/entries";
 import * as mime from "mime-types";
 import { requestUrl } from "obsidian";
 import PQueue from "p-queue";
@@ -29,15 +29,7 @@ import {
   type GoogleDriveConfig,
 } from "./baseTypesPro";
 
-export const DEFAULT_GOOGLEDRIVE_CONFIG: GoogleDriveConfig = {
-  accessToken: "",
-  refreshToken: "",
-  accessTokenExpiresInMs: 0,
-  accessTokenExpiresAtTimeMs: 0,
-  credentialsShouldBeDeletedAtTimeMs: 0,
-  scope: "https://www.googleapis.com/auth/drive.file",
-  kind: "googledrive",
-};
+export { DEFAULT_GOOGLEDRIVE_CONFIG } from "./baseTypesPro";
 
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 

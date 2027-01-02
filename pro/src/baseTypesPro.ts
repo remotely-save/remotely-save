@@ -3,6 +3,8 @@
 ////////////////////////////////////////////////////////////
 
 declare global {
+  var DEFAULT_ONEDRIVE_CLIENT_ID: string;
+  var DEFAULT_ONEDRIVE_AUTHORITY: string;
   var DEFAULT_REMOTELYSAVE_WEBSITE: string;
   var DEFAULT_REMOTELYSAVE_CLIENT_ID: string;
   var DEFAULT_GOOGLEDRIVE_CLIENT_ID: string;
@@ -189,3 +191,76 @@ export interface OnedriveFullConfig {
   emptyFile: "skip" | "error";
   kind: "onedrivefull";
 }
+
+export const DEFAULT_GOOGLEDRIVE_CONFIG: GoogleDriveConfig = {
+  accessToken: "",
+  refreshToken: "",
+  accessTokenExpiresInMs: 0,
+  accessTokenExpiresAtTimeMs: 0,
+  credentialsShouldBeDeletedAtTimeMs: 0,
+  scope: "https://www.googleapis.com/auth/drive.file",
+  kind: "googledrive",
+};
+
+export const DEFAULT_BOX_CONFIG: BoxConfig = {
+  accessToken: "",
+  refreshToken: "",
+  accessTokenExpiresInMs: 0,
+  accessTokenExpiresAtTimeMs: 0,
+  credentialsShouldBeDeletedAtTimeMs: 0, // 60 days https://developer.box.com/guides/authentication/tokens/refresh/
+  kind: "box",
+};
+
+export const DEFAULT_PCLOUD_CONFIG: PCloudConfig = {
+  accessToken: "",
+  hostname: "eapi.pcloud.com",
+  locationid: 2,
+  credentialsShouldBeDeletedAtTimeMs: 0,
+  emptyFile: "skip",
+  kind: "pcloud",
+};
+
+export const DEFAULT_YANDEXDISK_CONFIG: YandexDiskConfig = {
+  accessToken: "",
+  accessTokenExpiresInMs: 0,
+  accessTokenExpiresAtTimeMs: 0,
+  refreshToken: "",
+  scope: "",
+  kind: "yandexdisk",
+};
+
+export const DEFAULT_KOOFR_CONFIG: KoofrConfig = {
+  accessToken: "",
+  accessTokenExpiresInMs: 0,
+  accessTokenExpiresAtTimeMs: 0,
+  refreshToken: "",
+  remoteBaseDir: "",
+  credentialsShouldBeDeletedAtTimeMs: 0,
+  scope: "",
+  api: "https://app.koofr.net",
+  mountID: "",
+  kind: "koofr",
+};
+
+export const DEFAULT_AZUREBLOBSTORAGE_CONFIG: AzureBlobStorageConfig = {
+  containerSasUrl: "",
+  containerName: "",
+  remotePrefix: "",
+  generateFolderObject: false,
+  partsConcurrency: 5,
+  kind: "azureblobstorage",
+};
+
+export const DEFAULT_ONEDRIVEFULL_CONFIG: OnedriveFullConfig = {
+  accessToken: "",
+  clientID: global.DEFAULT_ONEDRIVE_CLIENT_ID ?? "",
+  authority: global.DEFAULT_ONEDRIVE_AUTHORITY ?? "",
+  refreshToken: "",
+  accessTokenExpiresInSeconds: 0,
+  accessTokenExpiresAtTime: 0,
+  deltaLink: "",
+  username: "",
+  credentialsShouldBeDeletedAtTime: 0,
+  emptyFile: "skip",
+  kind: "onedrivefull",
+};

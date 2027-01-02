@@ -1,17 +1,36 @@
-import merge from "lodash/merge";
 import Mustache from "mustache";
 import { getLanguage, moment } from "obsidian";
 
 import { LANGS as LANGS_PRO } from "../pro/src/langs";
 import { LANGS as LANGS_BASIC } from "./langs";
 
-const LANGS = merge(LANGS_BASIC, LANGS_PRO);
-
-export type LangType = keyof typeof LANGS;
+export type LangType = keyof typeof LANGS_BASIC | keyof typeof LANGS_PRO;
 export type LangTypeAndAuto = LangType | "auto";
-export type TransItemType = keyof (typeof LANGS)["en"];
+export type TransItemType =
+  | keyof (typeof LANGS_BASIC)["en"]
+  | keyof (typeof LANGS_PRO)["en"];
 export type TransVars = Record<string, string | number | boolean | undefined>;
 export type TransFunc = (x: TransItemType, vars?: TransVars) => string;
+
+const hasSupportedLang = (lang: string): lang is LangType =>
+  Object.prototype.hasOwnProperty.call(LANGS_BASIC, lang) ||
+  Object.prototype.hasOwnProperty.call(LANGS_PRO, lang);
+
+const lookupLangItem = (
+  lang: LangType,
+  key: TransItemType
+): string | undefined => {
+  const proDict = (
+    LANGS_PRO as Record<string, Record<string, string | undefined>>
+  )[lang];
+  if (proDict !== undefined && proDict[key] !== undefined) {
+    return proDict[key];
+  }
+  const basicDict = (
+    LANGS_BASIC as Record<string, Record<string, string | undefined>>
+  )[lang];
+  return basicDict !== undefined ? basicDict[key] : undefined;
+};
 
 export class I18n {
   lang: LangTypeAndAuto;
@@ -30,7 +49,7 @@ export class I18n {
 
   _get(key: TransItemType) {
     let realLang: LangType = "en";
-    if (this.lang !== "auto" && this.lang in LANGS) {
+    if (this.lang !== "auto" && hasSupportedLang(this.lang)) {
       realLang = this.lang;
     } else if (this.lang === "auto") {
       const rawLocale =
@@ -38,8 +57,8 @@ export class I18n {
         moment?.locale?.() ||
         "en";
       const norm = rawLocale.toLowerCase().replace("-", "_");
-      if (norm in LANGS) {
-        realLang = norm as LangType;
+      if (hasSupportedLang(norm)) {
+        realLang = norm;
       } else if (norm === "zh" || norm.startsWith("zh_hans")) {
         realLang = "zh_cn";
       } else if (norm.startsWith("zh_hant") || norm === "zh_hk") {
@@ -48,7 +67,7 @@ export class I18n {
     }
 
     const res: string =
-      (LANGS[realLang] as (typeof LANGS)["en"])[key] || LANGS["en"][key] || key;
+      lookupLangItem(realLang, key) || lookupLangItem("en", key) || key;
     return res;
   }
 
