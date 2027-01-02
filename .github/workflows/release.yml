@@ -38,17 +38,17 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [20.x]
+        node-version: [26.x]
 
     steps:
       - name: Checkout codes
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Checkout LFS file list
         run: git lfs ls-files --long | cut -d ' ' -f1 | sort > .lfs-assets-id
       - name: LFS Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .git/lfs/objects
           key: ${{ runner.os }}-lfs-${{ hashFiles('.lfs-assets-id') }}
@@ -57,14 +57,30 @@ jobs:
       - name: Git LFS Pull
         run: git lfs pull
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm install
       - run: npm test
+      - name: Prepare Release Metadata (Stable vs BRAT Pre-release)
+        id: release_meta
+        run: |
+          node -e '
+            const fs = require("fs");
+            const stable = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const beta = JSON.parse(fs.readFileSync("manifest-beta.json", "utf8"));
+            const tag = process.env.GITHUB_REF_NAME || "";
+            const isPre = tag.includes("-") || (beta.version !== stable.version && tag !== stable.version);
+            if (isPre) {
+              const out = { ...beta, version: tag || beta.version };
+              fs.writeFileSync("manifest.json", JSON.stringify(out, null, 2) + "\n");
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `prerelease=${isPre}\nmake_latest=${!isPre}\n`);
+            console.log(`Tag=${tag}, stable=${stable.version}, beta=${beta.version} => prerelease=${isPre}, make_latest=${!isPre}`);
+          '
       - run: npm run build
       - name: Create Release And Upload
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             main.js
@@ -72,5 +88,5 @@ jobs:
             styles.css
           token: ${{ secrets.GITHUB_TOKEN }}
           draft: false
-          prerelease: false
-          make_latest: true
+          prerelease: ${{ steps.release_meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.release_meta.outputs.make_latest == 'true' }}
