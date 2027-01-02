@@ -39,8 +39,8 @@ export type PRO_FEATURE_TYPE =
 
 export interface FeatureInfo {
   featureName: PRO_FEATURE_TYPE;
-  enableAtTimeMs: bigint;
-  expireAtTimeMs: bigint;
+  enableAtTimeMs: number | bigint;
+  expireAtTimeMs: number | bigint;
 }
 
 export interface ProConfig {

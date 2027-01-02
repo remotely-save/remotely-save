@@ -420,8 +420,8 @@ async function main() {
           enabledProFeatures: [
             {
               featureName: "feature-smart_conflict",
-              enableAtTimeMs: BigInt(Date.now() - 60000),
-              expireAtTimeMs: BigInt(Date.now() + 1000 * 60 * 60 * 24 * 180),
+              enableAtTimeMs: Date.now() - 60000,
+              expireAtTimeMs: Date.now() + 1000 * 60 * 60 * 24 * 180,
             },
           ],
         };

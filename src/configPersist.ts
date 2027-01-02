@@ -55,9 +55,15 @@ export const normalConfigToMessy = (
   const y = {
     readme: DEFAULT_README,
     d: reverseString(
-      base64url.stringify(Buffer.from(JSON.stringify(x), "utf-8"), {
-        pad: false,
-      })
+      base64url.stringify(
+        Buffer.from(
+          JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? Number(v) : v)),
+          "utf-8"
+        ),
+        {
+          pad: false,
+        }
+      )
     ),
   };
   // console.debug("encoding, encoded config is:");

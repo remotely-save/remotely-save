@@ -571,8 +571,8 @@ async function main() {
           enabledProFeatures: [
             {
               featureName: "feature-smart_conflict",
-              enableAtTimeMs: BigInt(Date.now() - 60000),
-              expireAtTimeMs: BigInt(Date.now() + 1000 * 60 * 60 * 24 * 180),
+              enableAtTimeMs: Date.now() - 60000,
+              expireAtTimeMs: Date.now() + 1000 * 60 * 60 * 24 * 180,
             },
           ],
         };
@@ -1193,6 +1193,8 @@ async function main() {
       "SHA-256 of Range-downloaded 15.5 MiB special-char file from Nextcloud must match"
     );
     assert.equal(proxy.metrics.rangeGet206Count, 4);
+    lastResetExpectedPaths = [specialChunkRel.normalize("NFC")];
+    await waitForObsidianFileCount(cdp, 1);
 
     // Phase 3D: Remote deletion of .obsidian/themes/Rosé Pine Moon/theme.css on real Nextcloud propagates cleanly
     const delCssRsp = await fetch(
@@ -1225,6 +1227,11 @@ async function main() {
       fs.existsSync(path.join(pulledThemeDir, "theme.css")),
       false,
       "Remote deletion of .obsidian/themes/Rosé Pine Moon/theme.css on Nextcloud must propagate locally"
+    );
+    assert.equal(
+      fs.existsSync(path.join(vaultDir, specialChunkRel)),
+      true,
+      "Vault 15.5 MiB special-char file must remain intact after remote theme.css deletion sync"
     );
 
     const issue1054Ms = Date.now() - t1054_0;
